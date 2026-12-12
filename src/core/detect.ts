@@ -247,10 +247,11 @@ function peakBlobs(map: Uint8Array, w: number, h: number, minPeak: number, maxAr
           if (owner[q] === 0) {
             owner[q] = id;
             if (sp < stack.length) stack[sp++] = q;
-          } else if (owner[q] !== id) merged = true;
+          } else if (owner[q] !== id && Math.min(m, map[q]) >= 0.8 * peak) merged = true;
         }
     }
-    // A spot that runs into a stronger one is a shoulder of it, not an object of its own.
+    // A spot that runs into a stronger one without a dip in between is a shoulder of it, not an
+    // object of its own. With a dip it is a neighbour: a ball next to the scuff left by the club.
     out.push({ x: sx / sum, y: sy / sum, area: merged || area > maxArea ? -1 : area, sum, peak, x0, y0, x1, y1 });
   }
 }
@@ -305,7 +306,9 @@ export function findAddressBall(
     const bw = b.x1 - b.x0 + 1;
     const bh = b.y1 - b.y0 + 1;
     const aspect = bw / bh;
-    if (aspect < 0.55 || aspect > 1.8) return;
+    // In strong sun only the top of the ball is brighter than the turf: a flat cap, up to three
+    // times as wide as it is high.
+    if (aspect < 0.55 || aspect > 3.2) return;
     const fill = b.area / ((Math.PI / 4) * bw * bh);
     if (fill < 0.62) return;
     const contrast = b.sum / b.area;
@@ -784,7 +787,12 @@ export class MotionDetector {
           const xb = Math.min(w, xa + B);
           const mxc = (xa + xb) / 2;
           const myc = (ya + yb) / 2;
-          const rows = hz === null ? 0 : Math.max(0, myc - hz);
+          let rows = 0;
+          if (hz !== null) {
+            // The horizon is a scene row: bring this block back to the scene to compare.
+            simApply(inv, mxc, myc, pt);
+            rows = Math.max(0, pt.y - hz);
+          }
           let sA = 0;
           let sB = 0;
           if (!A.still) {

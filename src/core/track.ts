@@ -131,7 +131,7 @@ interface FitOut {
   early: number;
 }
 
-function fitModel(model: Model, geo: Geometry, obs: Observation[], p0: Params, tLo: number, tHi: number, maxIter = 25, wood = 0): FitOut {
+function fitModel(model: Model, geo: Geometry, obs: Observation[], p0: Params, tLo: number, tHi: number, maxIter = 25, wood = 0, t0Hint?: number): FitOut {
   const n = obs.length;
   const times = obs.map((o) => o.t);
   const pred = new Float64Array(n * 2);
@@ -140,7 +140,7 @@ function fitModel(model: Model, geo: Geometry, obs: Observation[], p0: Params, t
   const pitchSigma = (geo.pitchSigma * 180) / Math.PI;
   const residuals = (p: number[]): Float64Array => {
     model.predict(p, times, pred);
-    const r = new Float64Array(n * 2 + 4);
+    const r = new Float64Array(n * 2 + 5);
     for (let i = 0; i < n; i++) {
       let ex = (pred[i * 2] - obs[i].x) / obs[i].sigma;
       let ey = (pred[i * 2 + 1] - obs[i].y) / obs[i].sigma;
@@ -164,6 +164,8 @@ function fitModel(model: Model, geo: Geometry, obs: Observation[], p0: Params, t
     // Scene geometry may move within what the horizon and the ball size allow.
     r[n * 2 + 2] = (1.8 * (p[6] - pitch0)) / pitchSigma;
     r[n * 2 + 3] = (1.8 * p[7]) / geo.depthSigma;
+    // The click of the strike, corrected for the time sound takes to reach the phone.
+    r[n * 2 + 4] = t0Hint === undefined ? 0 : (1.8 * (p[5] - t0Hint)) / 0.02;
     return r;
   };
   const res = levenbergMarquardt(residuals, p0, {
@@ -192,24 +194,15 @@ function fitModel(model: Model, geo: Geometry, obs: Observation[], p0: Params, t
 
 /**
  * Bounds on the impact instant: between the last frame showing the ball on its lie and the first
- * one without it, narrowed to ±12 ms around the sound of the strike when there is one.
+ * one without it. The sound of the strike, when there is one, is a preference inside that bracket
+ * rather than a hard limit: sound and picture are commonly 10-30 ms apart in phone videos, and a
+ * good early track pins the instant down by itself.
  */
 export function impactWindow(inp: TrackInput): { lo: number; hi: number } {
   const tImp = inp.frames[inp.impactIndex].t;
   const tPrev = inp.impactIndex > 0 ? inp.frames[inp.impactIndex - 1].t : tImp - 1 / 60;
   const dt = Math.max(1e-4, tImp - tPrev);
-  let lo = tPrev - 0.25 * dt;
-  let hi = tImp + 0.25 * dt;
-  if (inp.t0Hint !== undefined) {
-    const a = Math.max(lo, inp.t0Hint - 0.012);
-    const b = Math.min(hi, inp.t0Hint + 0.012);
-    // Sound and picture disagree only when the file's audio/video sync is off: then trust the picture.
-    if (b > a) {
-      lo = a;
-      hi = b;
-    }
-  }
-  return { lo, hi };
+  return { lo: tPrev - 0.25 * dt, hi: tImp + 0.25 * dt };
 }
 
 interface Hypothesis {
@@ -488,7 +481,7 @@ function physicalSeeds(inp: TrackInput, h: Hypothesis, seedObs: Observation[], w
   for (const vz of speeds) {
     const p0 = hypothesisToParams({ ...h, kappa: vz / z0 }, inp);
     if (p0[0] >= 97) continue;
-    const f = fitModel(model, inp.geometry, seedObs, p0, lo, hi, 30, wood);
+    const f = fitModel(model, inp.geometry, seedObs, p0, lo, hi, 30, wood, inp.t0Hint);
     if (!Number.isFinite(f.cost)) continue;
     if (fits.some((g) => Math.abs(g.p[0] - f.p[0]) < 0.1 * g.p[0] && Math.abs(g.p[1] - f.p[1]) < 3 && Math.abs(g.p[2] - f.p[2]) < 3)) {
       const k = fits.findIndex((g) => Math.abs(g.p[0] - f.p[0]) < 0.1 * g.p[0] && Math.abs(g.p[1] - f.p[1]) < 3 && Math.abs(g.p[2] - f.p[2]) < 3);
@@ -572,7 +565,7 @@ function extend(inp: TrackInput, seed: Params, scale: number, seedEnd: number, s
       sinceFit++;
       // The seed already accounts for the first detections: refit only once there is news.
       if (pass === 0 && sinceFit >= refitEvery && fresh > 0 && obs.length >= 4 && fr.t > seedEnd) {
-        const f = fitModel(model, geometry, obs, p, tLo, tHi, 8, wood);
+        const f = fitModel(model, geometry, obs, p, tLo, tHi, 8, wood, inp.t0Hint);
         p = f.p;
         rms = f.spread;
         flight = model.flightTime(p);
@@ -588,7 +581,7 @@ function extend(inp: TrackInput, seed: Params, scale: number, seedEnd: number, s
     });
     if (obs.length < 3) return null;
     // Full refit, then drop outliers and refit once more.
-    let f = fitModel(model, geometry, obs, p, tLo, tHi, 40, wood);
+    let f = fitModel(model, geometry, obs, p, tLo, tHi, 40, wood, inp.t0Hint);
     const times = obs.map((o) => o.t);
     const pr = new Float64Array(obs.length * 2);
     model.predict(f.p, times, pr);
@@ -596,7 +589,7 @@ function extend(inp: TrackInput, seed: Params, scale: number, seedEnd: number, s
     const kept = obs.filter((o, i) => Math.hypot(pr[i * 2] - o.x, pr[i * 2 + 1] - o.y) <= lim + 1.5 * o.sigma);
     if (kept.length >= 3 && kept.length < obs.length) {
       obs = kept;
-      f = fitModel(model, geometry, obs, f.p, tLo, tHi, 40, wood);
+      f = fitModel(model, geometry, obs, f.p, tLo, tHi, 40, wood, inp.t0Hint);
     }
     p = f.p;
     rms = f.spread;

@@ -63,10 +63,8 @@ export function drawTracer(
   const frac = f - last;
   // Camera motion of this frame relative to the scene the path lives in.
   const si = shake.moved ? shakeIndex(shake, t) : -1;
-  const a = si >= 0 ? shake.a[si] : 1;
-  const b = si >= 0 ? shake.b[si] : 0;
-  const tx = si >= 0 ? shake.tx[si] : 0;
-  const ty = si >= 0 ? shake.ty[si] : 0;
+  const o = si >= 0 ? si * 9 : -1;
+  const m = shake.m;
   const px = si >= 0 ? shake.px[si] : 0;
   const py = si >= 0 ? shake.py[si] : 0;
   const sx = dw / aw;
@@ -74,12 +72,16 @@ export function drawTracer(
   const X = (i: number) => {
     const x = path.xs[i] * aw;
     const y = path.ys[i] * ah;
-    return dx + (a * x - b * y + tx + px * path.rows[i]) * sx;
+    if (o < 0) return dx + x * sx;
+    const w = m[o + 6] * x + m[o + 7] * y + m[o + 8];
+    return dx + ((m[o] * x + m[o + 1] * y + m[o + 2]) / w + px * path.rows[i]) * sx;
   };
   const Y = (i: number) => {
     const x = path.xs[i] * aw;
     const y = path.ys[i] * ah;
-    return dy + (b * x + a * y + ty + py * path.rows[i]) * sy;
+    if (o < 0) return dy + y * sy;
+    const w = m[o + 6] * x + m[o + 7] * y + m[o + 8];
+    return dy + ((m[o + 3] * x + m[o + 4] * y + m[o + 5]) / w + py * path.rows[i]) * sy;
   };
 
   ctx.save();

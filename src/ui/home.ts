@@ -14,8 +14,8 @@ export function homeView(actions: HomeActions): View {
       </header>
       <section class="home__hero">
         <svg class="home__arc" viewBox="0 0 400 520" preserveAspectRatio="none" aria-hidden="true">
-          <path pathLength="1" d="M 96 508 C 128 300, 214 96, 404 52" vector-effect="non-scaling-stroke"/>
-          <circle cx="96" cy="508" r="3.2"/>
+          <path pathLength="1" d="M 300 510 C 304 350, 330 170, 408 56" vector-effect="non-scaling-stroke"/>
+          <circle cx="300" cy="510" r="3.2"/>
         </svg>
         <h1 class="wordmark"><em>Shank</em><span>Tracer</span></h1>
         <p class="home__lede">Le vol de votre balle, dessiné sur votre vidéo. Même quand elle part à droite.</p>

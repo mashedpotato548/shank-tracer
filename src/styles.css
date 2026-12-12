@@ -374,10 +374,11 @@ button {
 .stat b {
   display: block;
   font-family: var(--serif);
-  font-weight: 400;
+  font-weight: 500;
   font-size: 30px;
   line-height: 1;
-  font-variation-settings: 'opsz' 40;
+  /* Low optical size: sturdier hairlines, so that a 4 or a 7 stays legible over video. */
+  font-variation-settings: 'opsz' 11;
   letter-spacing: -0.02em;
 }
 
@@ -756,4 +757,138 @@ input[type='range']::-moz-range-thumb {
     margin: 0 auto;
     box-shadow: 0 0 0 1px var(--faint);
   }
+}
+
+/* ───────── Additions: result details ───────── */
+
+.caption {
+  margin: -6px 0 12px;
+  font-family: var(--mono);
+  font-weight: 300;
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--mute);
+}
+
+.seg {
+  display: grid;
+  grid-template-columns: 74px repeat(3, 1fr);
+  align-items: center;
+  gap: 0;
+  height: 40px;
+}
+
+.seg button {
+  height: 28px;
+  font-family: var(--mono);
+  font-weight: 300;
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--mute);
+  border-bottom: 1px solid var(--faint);
+  transition:
+    color 0.2s,
+    border-color 0.2s;
+}
+
+.seg button.is-on {
+  color: var(--gold);
+  border-color: var(--gold);
+}
+
+.panel__foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+.panel__foot button {
+  font-family: var(--mono);
+  font-weight: 300;
+  font-size: 9.5px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--mute);
+  padding: 8px 0 2px 12px;
+}
+
+.loupe {
+  position: absolute;
+  z-index: 5;
+  width: 132px;
+  height: 132px;
+  border-radius: 50%;
+  border: 1px solid var(--gold);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  background: #000;
+}
+
+.pickbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  padding: 44px 20px calc(var(--safe-b) + 18px);
+  background: linear-gradient(to top, rgba(7, 10, 8, 0.94), transparent);
+}
+
+.pickbar .cta {
+  border: 0;
+  padding: 10px 0 0;
+  justify-content: center;
+}
+
+.tap {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.bigplay {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 42%;
+  width: 76px;
+  height: 76px;
+  margin: -38px 0 0 -38px;
+  border-radius: 50%;
+  border: 1px solid rgba(239, 233, 220, 0.7);
+  display: grid;
+  place-items: center;
+  background: rgba(7, 10, 8, 0.25);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  transition:
+    opacity 0.3s,
+    transform 0.3s var(--ease);
+}
+
+.bigplay svg {
+  width: 22px;
+  height: 22px;
+  fill: var(--ivory);
+  margin-left: 4px;
+}
+
+.bigplay.is-hidden {
+  opacity: 0;
+  transform: scale(0.85);
+  pointer-events: none;
+}
+
+.pct {
+  font-family: var(--mono);
+  font-weight: 300;
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  color: var(--gold);
+}
+
+[hidden] {
+  display: none !important;
 }

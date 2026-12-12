@@ -70,7 +70,7 @@ export interface Analysis {
    * a = cos, b = sin), plus ground parallax (px, py) per row below `horizon`. The path is expressed
    * in scene coordinates.
    */
-  shake: { t: Float32Array; a: Float32Array; b: Float32Array; tx: Float32Array; ty: Float32Array; px: Float32Array; py: Float32Array; horizon: number | null; moved: boolean };
+  shake: { t: Float32Array; m: Float64Array; px: Float32Array; py: Float32Array; horizon: number | null; moved: boolean };
   /** Whether the impact instant came from the sound track. */
   impactFromAudio: boolean;
   /** Image row of the horizon used for the scene geometry (null when it was inferred from the ball alone). */
@@ -95,16 +95,21 @@ const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 function aligned(p: Plane, sim: Sim, horizon: number | null): Plane {
   if (sim === IDENTITY) return { w: p.w, h: p.h, data: p.data.slice() };
   const out = new Uint8Array(p.w * p.h);
+  const m = sim.m;
   for (let y = 0; y < p.h; y++) {
     const rows = horizon === null ? 0 : Math.max(0, y - horizon);
-    let fx = -sim.b * y + sim.tx + sim.px * rows;
-    let fy = sim.a * y + sim.ty + sim.py * rows;
+    let nx = m[1] * y + m[2];
+    let ny = m[4] * y + m[5];
+    let nw = m[7] * y + m[8];
+    const ox = sim.px * rows;
+    const oy = sim.py * rows;
     for (let x = 0; x < p.w; x++) {
-      const sx = Math.min(p.w - 1, Math.max(0, Math.round(fx)));
-      const sy = Math.min(p.h - 1, Math.max(0, Math.round(fy)));
+      const sx = Math.min(p.w - 1, Math.max(0, Math.round(nx / nw + ox)));
+      const sy = Math.min(p.h - 1, Math.max(0, Math.round(ny / nw + oy)));
       out[y * p.w + x] = p.data[sy * p.w + sx];
-      fx += sim.a;
-      fy += sim.b;
+      nx += m[0];
+      ny += m[3];
+      nw += m[6];
     }
   }
   return { w: p.w, h: p.h, data: out };
@@ -321,7 +326,7 @@ async function attempt(
   }
   frames.push(...detector.flush());
   const impactIndex = findImpactIndex(signal, ball);
-  opts.debug?.('impact', { ball, start, dt, impactIndex, signal: signal.slice(0, 30).map((v, i) => [Number(shakeT[i].toFixed(3)), Math.round(v)]), shake: sims.slice(0, 60).map((m) => [Number(m.tx.toFixed(1)), Number(m.ty.toFixed(1)), Number(((Math.asin(m.b) * 180) / Math.PI).toFixed(2)), Number((m.px * 300).toFixed(1)), Number((m.py * 300).toFixed(1))]) });
+  opts.debug?.('impact', { ball, start, dt, impactIndex, signal: signal.slice(0, 30).map((v, i) => [Number(shakeT[i].toFixed(3)), Math.round(v)]), shake: sims.slice(0, 60).map((m) => [Number((m.m[2] / m.m[8]).toFixed(1)), Number((m.m[5] / m.m[8]).toFixed(1)), Number(((Math.atan2(m.m[3], m.m[0]) * 180) / Math.PI).toFixed(2)), Number((m.px * 300).toFixed(1)), Number((m.py * 300).toFixed(1))]) });
   if (impactIndex < 1 || impactIndex >= frames.length - 3) throw new AnalysisError('no-impact', 'Impact introuvable');
   const tImp = frames[impactIndex].t;
   if (anchor.sound !== undefined && Math.abs(tImp - anchor.sound) > 0.25) throw new AnalysisError('no-impact', 'Impact introuvable');
@@ -352,10 +357,7 @@ async function attempt(
     ballConfidence: confidence,
     shake: {
       t: Float32Array.from(shakeT),
-      a: Float32Array.from(sims, (m) => m.a),
-      b: Float32Array.from(sims, (m) => m.b),
-      tx: Float32Array.from(sims, (m) => m.tx),
-      ty: Float32Array.from(sims, (m) => m.ty),
+      m: Float64Array.from(sims.flatMap((s) => s.m)),
       px: Float32Array.from(sims, (m) => m.px),
       py: Float32Array.from(sims, (m) => m.py),
       horizon,
@@ -369,13 +371,15 @@ async function attempt(
 }
 
 /**
- * Fits the flight again with the horizon placed by hand: where the far ground meets the trees or
- * the sky decides where the tracer comes back down to earth.
+ * Fits the flight again without decoding the video: with the horizon placed by hand (where the far
+ * ground meets the trees or the sky decides where the tracer comes back down to earth), or with
+ * the kind of club stated by the player.
  */
-export function refitWithHorizon(a: Analysis, horizonY: number): Analysis | null {
-  const geometry = sceneGeometry(a.ball, a.ball.diameter, a.width, a.height, horizonY, a.focal);
-  const input: TrackInput = { ...a.input, geometry };
+export function refit(a: Analysis, change: { horizon?: number; club?: Club }): Analysis | null {
+  const horizon = change.horizon ?? a.horizon;
+  const geometry = change.horizon === undefined ? a.input.geometry : sceneGeometry(a.ball, a.ball.diameter, a.width, a.height, horizon, a.focal);
+  const input: TrackInput = { ...a.input, geometry, club: change.club ?? a.input.club };
   const track = trackFlight(input);
   if (!track) return null;
-  return { ...a, track, input, horizon: horizonY, path: buildPath(track, a.width, a.height), shake: { ...a.shake, horizon: horizonY } };
+  return { ...a, track, input, horizon, path: buildPath(track, a.width, a.height), shake: { ...a.shake, horizon: a.shake.horizon } };
 }

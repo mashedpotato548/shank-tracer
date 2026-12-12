@@ -84,13 +84,22 @@ export class VideoFileSource implements FrameSource {
       total += n;
     }
     if (!rate || !total) return null;
-    // Pad the start so that sample index maps to media time.
-    const lead = Math.max(0, Math.round(origin * rate));
-    const samples = new Float32Array(lead + total);
-    let o = lead;
+    // Sample index must map to media time: pad a late start, and drop what comes before time zero
+    // (codec priming such as AAC's or Opus's lead-in carries negative timestamps).
+    const lead = Math.round(origin * rate);
+    const skip = Math.max(0, -lead);
+    const samples = new Float32Array(Math.max(0, lead) + Math.max(0, total - skip));
+    let o = Math.max(0, lead);
+    let drop = skip;
     for (const c of chunks) {
-      samples.set(c, o);
-      o += c.length;
+      if (drop >= c.length) {
+        drop -= c.length;
+        continue;
+      }
+      const part = drop ? c.subarray(drop) : c;
+      drop = 0;
+      samples.set(part, o);
+      o += part.length;
     }
     return { sampleRate: rate, samples };
   }

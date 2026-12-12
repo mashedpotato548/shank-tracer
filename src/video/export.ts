@@ -62,6 +62,16 @@ export async function exportVideo(src: VideoFileSource, opts: ExportOptions): Pr
   }
   await output.start();
 
+  // Phone videos often carry a few frames, and the audio codec's lead-in, before time zero: those
+  // are not part of the clip. Video starts at zero; audio keeps its lead-in by shifting everything.
+  let shift = 0;
+  if (audio && track) {
+    try {
+      shift = Math.max(0, -(await track.getFirstTimestamp()));
+    } catch {
+      shift = 0;
+    }
+  }
   const audioDone = (async () => {
     if (!audio || !track) return;
     const sink = new EncodedPacketSink(track);
@@ -69,16 +79,17 @@ export async function exportVideo(src: VideoFileSource, opts: ExportOptions): Pr
     let first = true;
     for await (const packet of sink.packets()) {
       if (opts.signal?.aborted) return;
-      await audio.add(packet, first && config ? { decoderConfig: config } : undefined);
+      const moved = shift ? packet.clone({ timestamp: packet.timestamp + shift }) : packet;
+      await audio.add(moved, first && config ? { decoderConfig: config } : undefined);
       first = false;
     }
     audio.close();
   })();
 
   const sink = new VideoSampleSink(src.video);
-  const origin = src.firstTimestamp;
+  const origin = Math.max(0, src.firstTimestamp);
   let n = 0;
-  for await (const sample of sink.samples()) {
+  for await (const sample of sink.samples(origin)) {
     if (opts.signal?.aborted) {
       sample.close();
       await output.cancel();
@@ -86,11 +97,15 @@ export async function exportVideo(src: VideoFileSource, opts: ExportOptions): Pr
     }
     const t = sample.timestamp;
     const d = sample.duration;
+    if (t < origin - 1e-4) {
+      sample.close();
+      continue;
+    }
     sample.draw(ctx, 0, 0, w, h);
     sample.close();
     drawTracer(ctx, opts.path, opts.analysis.shake, opts.analysis.width, opts.analysis.height, t, 0, 0, w, h, opts.style);
-    await video.add(Math.max(0, t - origin), d > 0 ? d : undefined);
-    if (++n % 5 === 0) opts.onProgress?.(Math.min(1, (t - origin) / Math.max(0.1, src.duration - origin)));
+    await video.add(Math.max(0, t + shift), d > 0 ? d : undefined);
+    if (++n % 5 === 0) opts.onProgress?.(Math.min(1, t / Math.max(0.1, src.duration)));
   }
   video.close();
   await audioDone;
