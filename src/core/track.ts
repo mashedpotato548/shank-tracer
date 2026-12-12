@@ -19,6 +19,8 @@ export interface Observation {
   y: number;
   /** Measurement uncertainty in pixels (motion-blurred streaks are less precise). */
   sigma: number;
+  /** How much the detection looks like the ball (0..1): bright enough for a white ball seen from this close. */
+  quality: number;
 }
 
 export interface TrackInput {
@@ -31,6 +33,10 @@ export interface TrackInput {
   geometry: Geometry;
   /** Impact instant measured from the sound track, when available. */
   t0Hint?: number;
+  /** Club family chosen by the player; guessed from the launch when absent. */
+  club?: Club;
+  /** Diagnostics sink used by the test harness. */
+  debug?: (line: string) => void;
 }
 
 export interface TrackResult {
@@ -58,11 +64,33 @@ function toLaunch(p: number[]): Launch {
   return { speed: p[0], launchDeg: p[1], azimuthDeg: p[2], spinRpm: p[3] * 1000, axisTiltDeg: p[4] };
 }
 
-/** Typical spin (krpm) for a given launch: low for fast, flat drives, high for lofted shots. */
-export function spinPrior(launchDeg: number, speed: number): number {
-  const base = Math.min(9.5, Math.max(2.2, 1.5 + 0.33 * launchDeg));
-  const fast = Math.min(1, Math.max(0.55, 1 - (speed - 58) / 45));
-  return base * fast;
+/** Kind of club, when the player tells us: it decides how much backspin to expect. */
+export type Club = 'auto' | 'driver' | 'iron';
+
+/** Fastest ball an iron sends off at a given launch angle (tour level): beyond it, the club is a wood. */
+function ironLine(launchDeg: number): number {
+  return Math.min(70, Math.max(30, 63.5 - 1.33 * (launchDeg - 10.4)));
+}
+
+/**
+ * How likely a launch is to come off a driver or fairway wood (0..1): the ball leaves faster than
+ * an iron could send it at that angle, and not steeply.
+ */
+export function driverWeight(launchDeg: number, speed: number): number {
+  const k = Math.min(1, Math.max(0, (speed / ironLine(launchDeg) - 0.95) / 0.2));
+  const q = Math.min(1, Math.max(0, (launchDeg - 18) / 6));
+  return k * k * (3 - 2 * k) * (1 - q * q * (3 - 2 * q));
+}
+
+/**
+ * Typical backspin (krpm) for a launch angle and ball speed. Irons follow their loft: the steeper
+ * the launch, the more spin, scaled by how hard the ball was hit. Woods spin two to three times
+ * less; `wood` (0..1) says how much the shot is believed to be one.
+ */
+export function spinPrior(launchDeg: number, speed: number, wood = 0): number {
+  const iron = Math.min(10, Math.max(2.2, 1.5 + 0.33 * launchDeg)) * Math.min(1.05, Math.max(0.7, speed / ironLine(launchDeg)));
+  const driver = Math.min(3.6, Math.max(2.2, 2.0 + 0.06 * launchDeg));
+  return iron * (1 - wood) + driver * wood;
 }
 
 class Model {
@@ -93,9 +121,17 @@ class Model {
 interface FitOut {
   p: Params;
   rms: number;
+  /** Robust cost of the fit, priors included. */
+  cost: number;
+  /** Typical residual in pixels, insensitive to a few outliers. */
+  spread: number;
+  /** Number of detections the model explains, each weighted by how well and by how ball-like it is. */
+  support: number;
+  /** The same, restricted to the first 0.3 s of flight. */
+  early: number;
 }
 
-function fitModel(model: Model, geo: Geometry, obs: Observation[], p0: Params, tLo: number, tHi: number, maxIter = 25): FitOut {
+function fitModel(model: Model, geo: Geometry, obs: Observation[], p0: Params, tLo: number, tHi: number, maxIter = 25, wood = 0): FitOut {
   const n = obs.length;
   const times = obs.map((o) => o.t);
   const pred = new Float64Array(n * 2);
@@ -122,11 +158,12 @@ function fitModel(model: Model, geo: Geometry, obs: Observation[], p0: Params, t
       r[i * 2 + 1] = ey;
     }
     // Weak priors keep spin and curvature sensible when the track is too short to observe them.
-    r[n * 2] = (1.8 * (p[3] - spinPrior(p[1], p[0]))) / 2.5;
+    const sp = spinPrior(p[1], p[0], wood);
+    r[n * 2] = (1.8 * (p[3] - sp)) / (1 + 0.2 * sp);
     r[n * 2 + 1] = (1.8 * p[4]) / 14;
     // Scene geometry may move within what the horizon and the ball size allow.
     r[n * 2 + 2] = (1.8 * (p[6] - pitch0)) / pitchSigma;
-    r[n * 2 + 3] = (1.8 * p[7]) / 0.22;
+    r[n * 2 + 3] = (1.8 * p[7]) / geo.depthSigma;
     return r;
   };
   const res = levenbergMarquardt(residuals, p0, {
@@ -137,15 +174,27 @@ function fitModel(model: Model, geo: Geometry, obs: Observation[], p0: Params, t
   });
   model.predict(res.x, times, pred);
   let s = 0;
-  for (let i = 0; i < n; i++) s += (pred[i * 2] - obs[i].x) ** 2 + (pred[i * 2 + 1] - obs[i].y) ** 2;
-  return { p: res.x as Params, rms: Math.sqrt(s / Math.max(1, n)) };
+  let support = 0;
+  let early = 0;
+  const abs: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const e2 = (pred[i * 2] - obs[i].x) ** 2 + (pred[i * 2 + 1] - obs[i].y) ** 2;
+    s += e2;
+    abs.push(Math.sqrt(e2));
+    const wgt = obs[i].quality / (1 + e2 / (4 * obs[i].sigma * obs[i].sigma));
+    support += wgt;
+    if (obs[i].t - res.x[5] < 0.3) early += wgt;
+  }
+  abs.sort((a, b) => a - b);
+  const spread = n ? 1.4826 * abs[n >> 1] : 0;
+  return { p: res.x as Params, rms: Math.sqrt(s / Math.max(1, n)), cost: res.cost, spread, support, early };
 }
 
 /**
  * Bounds on the impact instant: between the last frame showing the ball on its lie and the first
  * one without it, narrowed to ±12 ms around the sound of the strike when there is one.
  */
-function impactWindow(inp: TrackInput): { lo: number; hi: number } {
+export function impactWindow(inp: TrackInput): { lo: number; hi: number } {
   const tImp = inp.frames[inp.impactIndex].t;
   const tPrev = inp.impactIndex > 0 ? inp.frames[inp.impactIndex - 1].t : tImp - 1 / 60;
   const dt = Math.max(1e-4, tImp - tPrev);
@@ -176,8 +225,24 @@ function sigmaOf(c: Candidate): number {
   return 1 + 0.12 * Math.max(c.bw, c.bh);
 }
 
+/**
+ * A white ball is never darker than turf or trees: a dark mover is only credible against
+ * something brighter than the ball itself (sky, clouds, water). This is what tells the ball from
+ * the divot that leaves the ground with it.
+ */
+function plausible(c: Candidate, ball: AddressBall): boolean {
+  return c.sign > 0 || c.level + c.peak >= 0.8 * ball.level;
+}
+
+/** Early in the flight the ball is still large and should stand out about as much as it did on its lie. */
+function brightness(c: Candidate, ball: AddressBall): number {
+  if (c.sign < 0) return 1;
+  const expected = 0.3 * Math.max(20, ball.level - ball.background);
+  return Math.min(1, Math.max(0.15, c.peak / expected));
+}
+
 /** Stage 1: straight-line hypotheses over the first frames after impact. */
-function earlyHypotheses(inp: TrackInput, scale: number): Hypothesis[] {
+export function earlyHypotheses(inp: TrackInput, scale: number): Hypothesis[] {
   const { frames, impactIndex, ball } = inp;
   const calibration = makeCalibration(inp.geometry, inp.geometry.pitch, 1);
   const cam = calibration.camera;
@@ -201,17 +266,18 @@ function earlyHypotheses(inp: TrackInput, scale: number): Hypothesis[] {
       .filter((c) => {
         const dx = c.x - ball.x;
         const dy = c.y - ball.y;
-        return dx * dx + dy * dy > (0.9 * d0) ** 2 && dy < 0.6 * d0 && c.area <= maxArea;
+        return dx * dx + dy * dy > (0.9 * d0) ** 2 && dy < 0.6 * d0 && c.area <= maxArea && plausible(c, ball);
       })
       .sort((a, b) => b.sum - a.sum)
       .slice(0, 50),
   );
+  const bright: number[][] = sets.map((set) => set.map((c) => brightness(c, ball)));
   const times = idx.map((i) => frames[i].t);
 
   const win = impactWindow(inp);
   const t0s = [0.1, 0.3, 0.5, 0.7, 0.9].map((k) => win.lo + k * (win.hi - win.lo));
   const best: Hypothesis[] = [];
-  const KEEP = 6;
+  const KEEP = 8;
   const sinTol = Math.sin((4 * Math.PI) / 180);
   const fz = cam.f / z0;
 
@@ -235,12 +301,12 @@ function earlyHypotheses(inp: TrackInput, scale: number): Hypothesis[] {
         const dy = set[c].y - py;
         const d2 = dx * dx + dy * dy;
         if (d2 < tol2) {
-          const w = 1 - d2 / tol2;
+          const w = (0.5 + 0.5 * (1 - d2 / tol2)) * bright[f][c];
           if (w > bestW) bestW = w;
         }
       }
       if (bestW > 0) {
-        score += 0.5 + 0.5 * bestW;
+        score += bestW;
         hits++;
       }
     }
@@ -302,7 +368,48 @@ function earlyHypotheses(inp: TrackInput, scale: number): Hypothesis[] {
       }
     }
   }
-  return best;
+  // Polish each hypothesis against all the early frames at once: a two-point solution is hostage
+  // to the noise of its two points, most of all when the first one is a few milliseconds old.
+  for (const h of best) {
+    let ang = Math.atan2(h.uy, h.ux);
+    const steps = [0.012, 0.06, 0.15, 0.004];
+    for (let it = 0; it < 16; it++) {
+      let improved = false;
+      for (let d = 0; d < 4; d++)
+        for (const sg of [1, -1]) {
+          let a2 = ang;
+          let V2 = h.V;
+          let k2 = h.kappa;
+          let t2 = h.t0;
+          if (d === 0) a2 += sg * steps[0];
+          else if (d === 1) V2 *= 1 + sg * steps[1];
+          else if (d === 2) k2 = Math.min(90, Math.max(0, k2 + sg * steps[2] * (k2 + 1)));
+          else t2 = Math.min(win.hi, Math.max(win.lo, t2 + sg * steps[3]));
+          const ux = Math.cos(a2);
+          const uy = Math.sin(a2);
+          const vcx = (V2 * ux + (ball.x - cam.cx) * k2) / fz;
+          const vcy = (V2 * uy + (ball.y - cam.cy) * k2) / fz;
+          const speed = Math.hypot(vcx, vcy, z0 * k2);
+          if (speed < 4 || speed > 105) continue;
+          const sc = scoreHyp(ux, uy, V2, k2, t2);
+          if (sc > h.score + 1e-6) {
+            h.score = sc;
+            h.ux = ux;
+            h.uy = uy;
+            h.V = V2;
+            h.kappa = k2;
+            h.t0 = t2;
+            ang = a2;
+            improved = true;
+          }
+        }
+      if (!improved) for (let d = 0; d < 4; d++) steps[d] *= 0.5;
+    }
+  }
+  best.sort((p, q) => q.score - p.score);
+  return best.filter(
+    (h, i) => !best.slice(0, i).some((g) => Math.abs(g.ux * h.uy - g.uy * h.ux) < 0.02 && Math.abs(g.V - h.V) < 0.08 * h.V && Math.abs(g.kappa - h.kappa) < 0.15 * (h.kappa + 2)),
+  );
 }
 
 /** Converts an image-space hypothesis into physical launch parameters. */
@@ -324,18 +431,86 @@ function hypothesisToParams(h: Hypothesis, inp: TrackInput): Params {
   const launch = (Math.asin(Math.max(-1, Math.min(1, wy / Math.hypot(wx, wy, wz)))) * 180) / Math.PI;
   const az = (Math.atan2(wx, wz) * 180) / Math.PI;
   const l = Math.min(60, Math.max(0, launch));
-  return [speed, l, az, spinPrior(l, speed), 0, h.t0, (inp.geometry.pitch * 180) / Math.PI, 0];
+  return [speed, l, az, spinPrior(l, speed, inp.club === 'driver' ? 1 : 0), 0, h.t0, (inp.geometry.pitch * 180) / Math.PI, 0];
+}
+
+/** Detections lying on an image-space hypothesis: what the physical fit starts from. */
+function seedObservations(inp: TrackInput, h: Hypothesis, scale: number): Observation[] {
+  const { frames, impactIndex, ball } = inp;
+  const calibration = makeCalibration(inp.geometry, inp.geometry.pitch, 1);
+  const fz = calibration.camera.f / depth(calibration.camera, calibration.ball);
+  const tImp = frames[impactIndex].t;
+  const d0 = ball.diameter;
+  const maxArea = Math.max(80 * scale * scale, 7 * d0 * d0);
+  const out: Observation[] = [];
+  let misses = 0;
+  for (let i = impactIndex; i < frames.length && frames[i].t <= tImp + 0.24; i++) {
+    const T = frames[i].t - h.t0;
+    if (T <= 0) continue;
+    const s = (h.V * T) / (1 + h.kappa * T);
+    const gpx = (0.5 * G * T * T * fz) / (1 + h.kappa * T);
+    const px = ball.x + h.ux * s;
+    const py = ball.y + h.uy * s + 0.6 * gpx;
+    const tol = (2.5 + 0.025 * s) * Math.max(1, scale) + 0.7 * gpx;
+    let bestC: Candidate | null = null;
+    let bestD = tol * tol;
+    for (const c of frames[i].cands) {
+      const bx = c.x - ball.x;
+      const by = c.y - ball.y;
+      if (bx * bx + by * by <= (0.9 * d0) ** 2 || by >= 0.6 * d0 || c.area > maxArea || !plausible(c, ball)) continue;
+      const d2 = (c.x - px) ** 2 + (c.y - py) ** 2;
+      if (d2 < bestD) {
+        bestD = d2;
+        bestC = c;
+      }
+    }
+    if (bestC) {
+      out.push({ t: frames[i].t, x: bestC.x, y: bestC.y, sigma: sigmaOf(bestC), quality: brightness(bestC, ball) });
+      misses = 0;
+    } else if (out.length && ++misses >= 4) break;
+  }
+  return out;
+}
+
+/**
+ * Physical starting points for a hypothesis. How fast the ball recedes is the one thing a short
+ * image track pins down poorly (a slow lob and a fast low shot both climb the picture), so the
+ * fit is started from several receding speeds and the best outcome kept.
+ */
+function physicalSeeds(inp: TrackInput, h: Hypothesis, seedObs: Observation[], wood: number): FitOut[] {
+  const calibration = makeCalibration(inp.geometry, inp.geometry.pitch, 1);
+  const z0 = depth(calibration.camera, calibration.ball);
+  const model = new Model(inp.geometry);
+  const { lo, hi } = impactWindow(inp);
+  const speeds = [h.kappa * z0];
+  for (const v of [6, 14, 24, 36, 50, 66]) if (speeds.every((u) => Math.abs(u - v) > 0.15 * Math.max(u, v))) speeds.push(v);
+  const fits: FitOut[] = [];
+  for (const vz of speeds) {
+    const p0 = hypothesisToParams({ ...h, kappa: vz / z0 }, inp);
+    if (p0[0] >= 97) continue;
+    const f = fitModel(model, inp.geometry, seedObs, p0, lo, hi, 30, wood);
+    if (!Number.isFinite(f.cost)) continue;
+    if (fits.some((g) => Math.abs(g.p[0] - f.p[0]) < 0.1 * g.p[0] && Math.abs(g.p[1] - f.p[1]) < 3 && Math.abs(g.p[2] - f.p[2]) < 3)) {
+      const k = fits.findIndex((g) => Math.abs(g.p[0] - f.p[0]) < 0.1 * g.p[0] && Math.abs(g.p[1] - f.p[1]) < 3 && Math.abs(g.p[2] - f.p[2]) < 3);
+      if (f.cost < fits[k].cost) fits[k] = f;
+      continue;
+    }
+    fits.push(f);
+  }
+  return fits.sort((a, b) => a.cost - b.cost).slice(0, 2);
 }
 
 interface Candidate2 {
   p: Params;
   obs: Observation[];
   rms: number;
+  support: number;
+  early: number;
   lastSeen: number;
 }
 
 /** Stage 2: model-guided association through the whole flight. */
-function extend(inp: TrackInput, seed: Params, scale: number): Candidate2 | null {
+function extend(inp: TrackInput, seed: Params, scale: number, seedEnd: number, seedRms: number, wood: number): Candidate2 | null {
   const { frames, impactIndex, ball, width, height, geometry } = inp;
   const model = new Model(geometry);
   const tImp = frames[impactIndex].t;
@@ -345,11 +520,12 @@ function extend(inp: TrackInput, seed: Params, scale: number): Candidate2 | null
   const d0 = ball.diameter;
 
   let p = seed;
-  let rms = 3;
+  let rms = Math.min(3, Math.max(1, seedRms));
   let obs: Observation[] = [];
   const pred = new Float64Array(4);
   const refitEvery = Math.max(2, Math.round(0.06 / dt));
   let flight = model.flightTime(p);
+  let last: FitOut | null = null;
 
   for (let pass = 0; pass < 2; pass++) {
     obs = [];
@@ -379,7 +555,7 @@ function extend(inp: TrackInput, seed: Params, scale: number): Candidate2 | null
           const dy = c.y - py;
           const d2 = dx * dx + dy * dy;
           if (d2 < clutterR2) near++;
-          if (d2 < bestD) {
+          if (d2 < bestD && plausible(c, ball)) {
             bestD = d2;
             bestC = c;
           }
@@ -388,16 +564,17 @@ function extend(inp: TrackInput, seed: Params, scale: number): Candidate2 | null
         // surroundings are. Past the golfer, only take detections that are unlikely to be strays.
         const stray = ((near - (bestC ? 1 : 0)) * gate * gate) / clutterR2;
         if (bestC && (T < 0.25 || stray < 0.12)) {
-          obs.push({ t: fr.t, x: bestC.x, y: bestC.y, sigma: sigmaOf(bestC) });
+          obs.push({ t: fr.t, x: bestC.x, y: bestC.y, sigma: sigmaOf(bestC), quality: T < 0.3 ? brightness(bestC, ball) : 1 });
           lastSeen = fr.t;
           fresh++;
         }
       }
       sinceFit++;
-      if (pass === 0 && sinceFit >= refitEvery && fresh > 0 && obs.length >= 3) {
-        const f = fitModel(model, geometry, obs, p, tLo, tHi, 8);
+      // The seed already accounts for the first detections: refit only once there is news.
+      if (pass === 0 && sinceFit >= refitEvery && fresh > 0 && obs.length >= 4 && fr.t > seedEnd) {
+        const f = fitModel(model, geometry, obs, p, tLo, tHi, 8, wood);
         p = f.p;
-        rms = f.rms;
+        rms = f.spread;
         flight = model.flightTime(p);
         sinceFit = 0;
         fresh = 0;
@@ -411,40 +588,63 @@ function extend(inp: TrackInput, seed: Params, scale: number): Candidate2 | null
     });
     if (obs.length < 3) return null;
     // Full refit, then drop outliers and refit once more.
-    let f = fitModel(model, geometry, obs, p, tLo, tHi, 40);
+    let f = fitModel(model, geometry, obs, p, tLo, tHi, 40, wood);
     const times = obs.map((o) => o.t);
     const pr = new Float64Array(obs.length * 2);
     model.predict(f.p, times, pr);
-    const lim = Math.max(4 * scale, 3 * f.rms);
+    const lim = Math.max(4 * scale, 3 * f.spread);
     const kept = obs.filter((o, i) => Math.hypot(pr[i * 2] - o.x, pr[i * 2 + 1] - o.y) <= lim + 1.5 * o.sigma);
     if (kept.length >= 3 && kept.length < obs.length) {
       obs = kept;
-      f = fitModel(model, geometry, obs, f.p, tLo, tHi, 40);
+      f = fitModel(model, geometry, obs, f.p, tLo, tHi, 40, wood);
     }
     p = f.p;
-    rms = f.rms;
+    rms = f.spread;
     flight = model.flightTime(p);
+    last = f;
   }
-  return { p, obs, rms, lastSeen: obs.length ? obs[obs.length - 1].t : tImp };
+  if (!last) return null;
+  return { p, obs, rms: last.rms, support: last.support, early: last.early, lastSeen: obs.length ? obs[obs.length - 1].t : tImp };
 }
 
 export function trackFlight(inp: TrackInput): TrackResult | null {
   const scale = Math.max(inp.width, inp.height) / 1920;
   const hyps = earlyHypotheses(inp, scale);
+  // With the club unknown, track as if it were an iron, then judge from the launch that comes out.
+  const wood0 = inp.club === 'driver' ? 1 : 0;
   let best: Candidate2 | null = null;
   let bestScore = -Infinity;
   for (const h of hyps) {
-    const seed = hypothesisToParams(h, inp);
-    const c = extend(inp, seed, scale);
-    if (!c) continue;
-    // Prefer long, tight tracks.
-    const score = c.obs.length - 1.5 * c.rms;
-    if (score > bestScore) {
-      bestScore = score;
-      best = c;
+    const seedObs = seedObservations(inp, h, scale);
+    if (seedObs.length < 3) continue;
+    const seedEnd = seedObs[seedObs.length - 1].t;
+    for (const start of physicalSeeds(inp, h, seedObs, wood0)) {
+      const c = extend(inp, start.p, scale, seedEnd, start.spread, wood0);
+      inp.debug?.(
+        `hyp V=${h.V.toFixed(0)} k=${h.kappa.toFixed(2)} u=${h.ux.toFixed(2)},${h.uy.toFixed(2)} s=${h.score.toFixed(1)} seeds=${seedObs.length} start=${start.p.map((v) => v.toFixed(2)).join(',')} cost=${start.cost.toFixed(1)} -> ` +
+          (c ? `n=${c.obs.length} sup=${c.support.toFixed(1)}/${c.early.toFixed(1)} rms=${c.rms.toFixed(2)} last=${(c.lastSeen - c.p[5]).toFixed(2)} p=${c.p.map((v) => v.toFixed(2)).join(',')}` : 'null'),
+      );
+      if (!c) continue;
+      // The ball must be there right after impact; and of everything that leaves the lie at the
+      // strike (turf, tee, sand), nothing travels faster than the ball.
+      if (c.early < 2.2) continue;
+      const score = c.support * Math.pow(Math.min(80, Math.max(8, c.p[0])), 0.3);
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
     }
   }
   if (!best || best.obs.length < 4) return null;
+  if (!inp.club || inp.club === 'auto') {
+    const wood = driverWeight(best.p[1], best.p[0]);
+    inp.debug?.(`wood=${wood.toFixed(2)} from launch ${best.p[1].toFixed(1)} speed ${best.p[0].toFixed(1)}`);
+    if (wood > 0.05) {
+      // Decided once, from the iron-like fit: letting the fit move the belief would let speed and spin chase each other.
+      const again = extend(inp, best.p, scale, best.obs[Math.min(best.obs.length - 1, 4)].t, best.rms, wood);
+      if (again && again.obs.length >= 4 && again.support >= 0.8 * best.support) best = again;
+    }
+  }
   return {
     launch: toLaunch(best.p),
     t0: best.p[5],

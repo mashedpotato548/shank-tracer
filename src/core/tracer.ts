@@ -1,5 +1,5 @@
 /** Turns a fitted flight into a drawable, time-indexed image path plus headline numbers. */
-import { project, type Point } from './camera';
+import { depth, project, type Point } from './camera';
 import { flightStats, positionAt, simulate, type FlightStats, type Launch, type Vec3 } from './physics';
 import type { TrackResult } from './track';
 
@@ -21,6 +21,11 @@ export interface TracePath {
   /** Image positions normalised to [0, 1] of the frame; NaN when behind the camera. */
   xs: Float32Array;
   ys: Float32Array;
+  /**
+   * Per sample, how many rows below the horizon a ground point at the same depth would be:
+   * the factor by which hand-held parallax applies to that sample.
+   */
+  rows: Float32Array;
   /** Index of the highest point of the flight. */
   apexIndex: number;
   launch: Launch;
@@ -80,6 +85,7 @@ export function buildPath(track: TrackResult, width: number, height: number, adj
   const n = Math.max(2, Math.ceil(traj.flightTime / step) + 1);
   const xs = new Float32Array(n);
   const ys = new Float32Array(n);
+  const rows = new Float32Array(n);
   // Offsets are measured against the unadjusted fit so that manual tweaks leave the seen part alone.
   const res = residualTrack(track, track.launch);
   const base = adjusted ? simulate(track.launch, cal.ball, cal.ball.y, 14) : traj;
@@ -99,6 +105,7 @@ export function buildPath(track: TrackResult, width: number, height: number, adj
       apexY = w.y;
       apexIndex = i;
     }
+    rows[i] = (cal.camera.f * cal.camera.h) / Math.max(0.5, depth(cal.camera, w));
     if (!project(cal.camera, w, p)) {
       xs[i] = NaN;
       ys[i] = NaN;
@@ -144,6 +151,7 @@ export function buildPath(track: TrackResult, width: number, height: number, adj
     step,
     xs,
     ys,
+    rows,
     apexIndex,
     launch,
     stats,

@@ -17,7 +17,7 @@ import {
 } from './detect';
 import { IDENTITY, Stabilizer, simApply, type Sim } from './stabilize';
 import { buildPath, type TracePath } from './tracer';
-import { trackFlight, type TrackResult } from './track';
+import { trackFlight, type Club, type TrackInput, type TrackResult } from './track';
 
 export interface Frame {
   /** Presentation time in seconds. */
@@ -47,6 +47,8 @@ export interface AnalyzeOptions {
   manualBall?: { x: number; y: number; t: number };
   /** Long side of the analysis frames. */
   analysisSize?: number;
+  /** Club family, when the player says which; guessed from the launch otherwise. */
+  club?: Club;
   /** Focal length as a fraction of the long side, when known. */
   focalRatio?: number;
   signal?: AbortSignal;
@@ -71,6 +73,11 @@ export interface Analysis {
   shake: { t: Float32Array; a: Float32Array; b: Float32Array; tx: Float32Array; ty: Float32Array; px: Float32Array; py: Float32Array; horizon: number | null; moved: boolean };
   /** Whether the impact instant came from the sound track. */
   impactFromAudio: boolean;
+  /** Image row of the horizon used for the scene geometry (null when it was inferred from the ball alone). */
+  horizon: number | null;
+  /** Everything needed to fit the flight again with a different horizon. */
+  input: TrackInput;
+  focal: number | undefined;
 }
 
 export class AnalysisError extends Error {
@@ -322,7 +329,8 @@ async function attempt(
   // Track and model the flight.
   progress('model', 0);
   await tick();
-  const geometry = sceneGeometry(ball, ball.diameter, W, H, horizon, opts.focalRatio ? opts.focalRatio * Math.max(W, H) : undefined);
+  const focal = opts.focalRatio ? opts.focalRatio * Math.max(W, H) : undefined;
+  const geometry = sceneGeometry(ball, ball.diameter, W, H, horizon, focal);
   // The click reaches the microphone a few milliseconds after the strike.
   const range = geometry.depth * Math.hypot((ball.x - geometry.cx) / geometry.f, (ball.y - geometry.cy) / geometry.f, 1);
   let sound = anchor.sound;
@@ -330,7 +338,8 @@ async function attempt(
   const t0Hint = sound !== undefined ? sound - range / 343 : undefined;
   opts.debug?.('geometry', { geometry, horizon, t0Hint });
   opts.debug?.('frames', { frames, impactIndex });
-  const track = trackFlight({ frames, impactIndex, ball, width: W, height: H, geometry, t0Hint });
+  const input: TrackInput = { frames, impactIndex, ball, width: W, height: H, geometry, t0Hint, club: opts.club, debug: opts.debug ? (line) => opts.debug?.('track', line) : undefined };
+  const track = trackFlight(input);
   if (!track) throw new AnalysisError('no-flight', 'Vol de balle introuvable');
   const path = buildPath(track, W, H);
   progress('model', 1);
@@ -353,5 +362,20 @@ async function attempt(
       moved: stab.moved,
     },
     impactFromAudio: t0Hint !== undefined,
+    horizon,
+    input,
+    focal,
   };
+}
+
+/**
+ * Fits the flight again with the horizon placed by hand: where the far ground meets the trees or
+ * the sky decides where the tracer comes back down to earth.
+ */
+export function refitWithHorizon(a: Analysis, horizonY: number): Analysis | null {
+  const geometry = sceneGeometry(a.ball, a.ball.diameter, a.width, a.height, horizonY, a.focal);
+  const input: TrackInput = { ...a.input, geometry };
+  const track = trackFlight(input);
+  if (!track) return null;
+  return { ...a, track, input, horizon: horizonY, path: buildPath(track, a.width, a.height), shake: { ...a.shake, horizon: horizonY } };
 }

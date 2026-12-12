@@ -25,5 +25,24 @@ console.log(
     `carry ${res.path.stats.carry.toFixed(0)} apex ${res.path.stats.apex.toFixed(1)} flight ${res.path.stats.flightTime.toFixed(1)}s cam h=${res.track.calibration.camera.h.toFixed(2)} z=${res.track.calibration.ball.z.toFixed(1)} pitch=${((res.track.calibration.camera.pitch * 180) / Math.PI).toFixed(1)} ${Date.now() - t0}ms`,
 );
 console.log(res.track.observations.map((o) => `${(o.t - res.path.t0).toFixed(3)}:${o.x.toFixed(0)},${o.y.toFixed(0)}`).join(' '));
-writeFileSync(`${out}/result.json`, JSON.stringify({ ball: res.ball, t0: res.path.t0, tEnd: res.path.tEnd, step: res.path.step, xs: Array.from(res.path.xs), ys: Array.from(res.path.ys), obs: res.track.observations, w: res.width, h: res.height, horizonY: res.shake.horizon, shake: { t: Array.from(res.shake.t), a: Array.from(res.shake.a), b: Array.from(res.shake.b), tx: Array.from(res.shake.tx), ty: Array.from(res.shake.ty) }, stats: res.path.stats, launch: res.path.launch, cam: res.track.calibration }));
+writeFileSync(`${out}/result.json`, JSON.stringify({ ball: res.ball, t0: res.path.t0, tEnd: res.path.tEnd, step: res.path.step, xs: Array.from(res.path.xs), ys: Array.from(res.path.ys), obs: res.track.observations, w: res.width, h: res.height, horizonY: res.shake.horizon, shake: { t: Array.from(res.shake.t), a: Array.from(res.shake.a), b: Array.from(res.shake.b), tx: Array.from(res.shake.tx), ty: Array.from(res.shake.ty), px: Array.from(res.shake.px), py: Array.from(res.shake.py) }, rows: Array.from(res.path.rows), seenUntil: res.path.seenUntil, stats: res.path.stats, launch: res.path.launch, cam: res.track.calibration }));
 void execFileSync;
+{
+  // Model-vs-observation residuals (pixels), to judge the quality of the fit.
+  const { simulate, positionAt } = await import('../src/core/physics');
+  const { project } = await import('../src/core/camera');
+  const cal = res.track.calibration;
+  const traj = simulate(res.track.launch, cal.ball, cal.ball.y, 3);
+  const w = { x: 0, y: 0, z: 0 };
+  const p = { x: 0, y: 0 };
+  console.log(
+    'residuals ' +
+      res.track.observations
+        .map((o) => {
+          positionAt(traj, Math.max(0, o.t - res.track.t0), w);
+          project(cal.camera, w, p);
+          return `${(o.t - res.track.t0).toFixed(2)}:${(o.x - p.x).toFixed(1)},${(o.y - p.y).toFixed(1)}`;
+        })
+        .join(' '),
+  );
+}

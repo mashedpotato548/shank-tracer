@@ -76,6 +76,8 @@ export interface Geometry {
   /** Best guess of the camera pitch (rad, positive = looking down) and how far to trust it. */
   pitch: number;
   pitchSigma: number;
+  /** Relative uncertainty of the depth: a ball a few pixels wide cannot be measured to better than a pixel. */
+  depthSigma: number;
 }
 
 /**
@@ -101,7 +103,8 @@ export function sceneGeometry(ball: Point, diameterPx: number, width: number, he
     pitchSigma = (8 * Math.PI) / 180;
   }
   pitch = Math.max(-0.6, Math.min(0.75, pitch));
-  return { f, cx, cy, ball: { x: ball.x, y: ball.y }, depth: depthM, pitch, pitchSigma };
+  const depthSigma = Math.min(0.25, Math.max(0.09, 0.04 + 1 / Math.max(1.5, diameterPx)));
+  return { f, cx, cy, ball: { x: ball.x, y: ball.y }, depth: depthM, pitch, pitchSigma, depthSigma };
 }
 
 /** Places camera and ball in the world for a given pitch and depth scale. The ground passes under the ball. */

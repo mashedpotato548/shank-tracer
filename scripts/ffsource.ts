@@ -14,7 +14,8 @@ export class FfmpegSource implements FrameSource {
       }).toString(),
     );
     const st = info.streams[0];
-    const rot = Math.abs(Number(st.side_data_list?.[0]?.rotation ?? 0)) % 180 === 90;
+    const side = (st.side_data_list ?? []).find((d: { rotation?: number }) => d.rotation !== undefined);
+    const rot = Math.abs(Number(side?.rotation ?? 0)) % 180 === 90;
     this.width = rot ? st.height : st.width;
     this.height = rot ? st.width : st.height;
     this.pts = info.frames.map((f: { pts_time: string }) => Number(f.pts_time)).sort((a: number, b: number) => a - b);

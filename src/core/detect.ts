@@ -22,6 +22,8 @@ export interface Candidate {
   peak: number;
   /** +1 brighter than the background, -1 darker. */
   sign: number;
+  /** Brightness of the blob itself (whiteness channel, 0..255). */
+  level: number;
   bw: number;
   bh: number;
 }
@@ -187,6 +189,73 @@ function scratchStack(pixels: number): Int32Array {
 }
 
 /**
+ * Bright spots of a change map: every local maximum above `minPeak` grows into the region that
+ * stays above half of its own height. Unlike a fixed threshold, this keeps a small ball separate
+ * from the texture around it, whatever the contrast of the scene.
+ */
+function peakBlobs(map: Uint8Array, w: number, h: number, minPeak: number, maxArea: number, owner: Int32Array, out: Blob[]): void {
+  const peaks: number[] = [];
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const i = row + x;
+      const v = map[i];
+      if (v < minPeak) continue;
+      if (map[i - 1] > v || map[i + 1] >= v || map[i - w] > v || map[i + w] >= v) continue;
+      if (map[i - w - 1] > v || map[i - w + 1] > v || map[i + w - 1] >= v || map[i + w + 1] >= v) continue;
+      peaks.push(i);
+    }
+  }
+  peaks.sort((a, b) => map[b] - map[a]);
+  if (peaks.length > 4000) peaks.length = 4000;
+  const stack = scratchStack(Math.ceil(maxArea) + 64);
+  for (const p of peaks) {
+    if (owner[p] !== 0) continue;
+    const id = out.length + 1;
+    const peak = map[p];
+    const half = peak * 0.5;
+    let sp = 0;
+    stack[sp++] = p;
+    owner[p] = id;
+    let area = 0;
+    let sum = 0;
+    let sx = 0;
+    let sy = 0;
+    let x0 = w;
+    let x1 = 0;
+    let y0 = h;
+    let y1 = 0;
+    let merged = false;
+    while (sp > 0) {
+      const i = stack[--sp];
+      const py = (i / w) | 0;
+      const px = i - py * w;
+      const m = map[i];
+      area++;
+      sum += m;
+      sx += m * px;
+      sy += m * py;
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
+      if (area > maxArea) continue;
+      for (let yy = Math.max(0, py - 1); yy <= Math.min(h - 1, py + 1); yy++)
+        for (let xx = Math.max(0, px - 1); xx <= Math.min(w - 1, px + 1); xx++) {
+          const q = yy * w + xx;
+          if (map[q] < half) continue;
+          if (owner[q] === 0) {
+            owner[q] = id;
+            if (sp < stack.length) stack[sp++] = q;
+          } else if (owner[q] !== id) merged = true;
+        }
+    }
+    // A spot that runs into a stronger one is a shoulder of it, not an object of its own.
+    out.push({ x: sx / sum, y: sy / sum, area: merged || area > maxArea ? -1 : area, sum, peak, x0, y0, x1, y1 });
+  }
+}
+
+/**
  * Finds the ball at address as the compact white disc that is present before the swing and gone
  * after it. `before`/`after` are reference images with moving objects already filtered out.
  */
@@ -215,18 +284,23 @@ export function findAddressBall(
       break;
     }
   }
-  const diff = new Uint8Array(n);
-  const TH = 22;
+  // Change map (what was brighter before the swing), lightly smoothed so that peaks are stable.
+  const raw = new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     const d = before.data[i] - after.data[i];
-    diff[i] = d > TH ? (d > 255 ? 255 : d) : 0;
+    raw[i] = d > 0 ? d : 0;
   }
-  const keep = diff.slice();
+  const diff = new Uint8Array(n);
+  boxBlur3(raw, diff, w, h);
   const minR = 1.6 * scale;
   const maxR = 34 * scale;
   const maxArea = Math.PI * maxR * maxR;
-  const found: { b: Blob; score: number }[] = [];
-  components(diff, w, 0, h, maxArea, (b) => {
+  const owner = new Int32Array(n);
+  const blobs: Blob[] = [];
+  peakBlobs(diff, w, h, Math.max(22, 2 * floor), maxArea, owner, blobs);
+  const found: { b: Blob; score: number; id: number }[] = [];
+  const ringHist = new Uint32Array(256);
+  blobs.forEach((b, id) => {
     if (b.area < Math.PI * minR * minR) return;
     const bw = b.x1 - b.x0 + 1;
     const bh = b.y1 - b.y0 + 1;
@@ -239,22 +313,32 @@ export function findAddressBall(
     const yn = b.y / h;
     const position = yn > 0.35 ? 1 : 0.35;
     const size = Math.min(1, b.area / (Math.PI * 9 * scale * scale));
-    const roundness = Math.max(0.45, Math.min(1, fill) * (1 - Math.min(0.6, Math.abs(Math.log(aspect)))));
+    const roundness = Math.max(0.45, Math.min(1, fill) * (1 - 0.6 * Math.min(0.6, Math.abs(Math.log(aspect)))));
     // A ball lies alone on the turf: nothing else changes around it, unlike a glove, a shoe or a
     // highlight on the golfer, which sit inside a large area of change.
     const r = Math.max(3 * scale, Math.sqrt(b.area / Math.PI));
     const r1 = 1.7 * r + 1;
     const r2 = 3.4 * r + 2;
-    let ring = 0;
+    // The level that 60 % of the ring stays under: the ball's own shadow in strong sun changes part
+    // of the ring and must not count against it.
+    ringHist.fill(0);
     let cnt = 0;
     for (let y = Math.max(0, Math.floor(b.y - r2)); y <= Math.min(h - 1, Math.ceil(b.y + r2)); y++)
       for (let x = Math.max(0, Math.floor(b.x - r2)); x <= Math.min(w - 1, Math.ceil(b.x + r2)); x++) {
         const dd = (x - b.x) ** 2 + (y - b.y) ** 2;
         if (dd < r1 * r1 || dd > r2 * r2) continue;
-        ring += Math.abs(before.data[y * w + x] - after.data[y * w + x]);
+        ringHist[Math.abs(before.data[y * w + x] - after.data[y * w + x])]++;
         cnt++;
       }
-    const isolation = Math.exp(-Math.max(0, (cnt ? ring / cnt : 0) - floor) / 14);
+    let ring = 0;
+    for (let v = 0, acc = 0; v < 256; v++) {
+      acc += ringHist[v];
+      if (acc >= cnt * 0.6) {
+        ring = v;
+        break;
+      }
+    }
+    const isolation = Math.exp(-Math.max(0, ring - floor) / 14);
     // With the strike instant known, the ball must vanish across that very instant.
     let sudden = 1;
     if (strike) {
@@ -271,17 +355,17 @@ export function findAddressBall(
     // Contrast dominates: nothing on a golf course is as white against turf as the ball.
     const score = Math.pow(contrast, 1.5) * roundness * position * (0.4 + 0.6 * size) * isolation * sudden;
     log?.({ x: Math.round(b.x), y: Math.round(b.y), area: b.area, contrast, roundness, isolation, sudden, score });
-    found.push({ b, score });
+    found.push({ b, score, id: id + 1 });
   });
   if (!found.length) return null;
   found.sort((a, b) => b.score - a.score);
   const best = found[0].b;
   const second = found.length > 1 ? found[1].score : 0;
   const confidence = found[0].score / (found[0].score + second + 1e-6);
-  return refineBall(before, after, keep, best, confidence);
+  return refineBall(before, after, owner, found[0].id, best, confidence);
 }
 
-function refineBall(before: Plane, after: Plane, diff: Uint8Array, b: Blob, confidence: number): AddressBall {
+function refineBall(before: Plane, after: Plane, owner: Int32Array, id: number, b: Blob, confidence: number): AddressBall {
   const { w, h } = before;
   // Area at half of the peak contrast is a stable estimate of the disc, robust to blur.
   const half = b.peak * 0.5;
@@ -300,7 +384,7 @@ function refineBall(before: Plane, after: Plane, diff: Uint8Array, b: Blob, conf
     for (let x = x0; x <= x1; x++) {
       const i = y * w + x;
       const d = before.data[i] - after.data[i];
-      if (d >= half && diff[i] > 0) {
+      if (d >= half && owner[i] === id) {
         area++;
         sx += d * x;
         sy += d * y;
@@ -312,36 +396,28 @@ function refineBall(before: Plane, after: Plane, diff: Uint8Array, b: Blob, conf
   if (!area) return { x: b.x, y: b.y, diameter: 2 * Math.sqrt(b.area / Math.PI), level: 200, background: 60, confidence };
   const cx = sx / sw;
   const cy = sy / sw;
-  // Diameter = widest extent at half contrast. A ball sitting down in the grass shows only its
-  // top, so the larger of the two extents is the reliable one.
-  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : before.data[y * w + x] - after.data[y * w + x]);
-  const extent = (dx: number, dy: number, ox: number, oy: number): number => {
-    const px = Math.round(cx) + ox;
-    const py = Math.round(cy) + oy;
-    const walk = (sgn: number): number => {
-      let k = 0;
-      let prev = at(px, py);
-      if (prev < half) return 0;
-      for (;;) {
-        const v = at(px + dx * sgn * (k + 1), py + dy * sgn * (k + 1));
-        if (v < half) return k + (prev - half) / Math.max(1e-6, prev - v);
-        prev = v;
-        k++;
-        if (k > 80) return k;
+  // Diameter = widest extent of the bright region, in any direction. In low sun only a cap or a
+  // crescent of the ball is lit, and a ball sitting down in the grass shows only its top: the
+  // area would then understate its size, while the longest chord of what shows still spans it.
+  let feret = 0;
+  for (let k = 0; k < 8; k++) {
+    const ang = (k * Math.PI) / 8;
+    const ux = Math.cos(ang);
+    const uy = Math.sin(ang);
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        const i = y * w + x;
+        if (owner[i] !== id || before.data[i] - after.data[i] < half) continue;
+        const pr = x * ux + y * uy;
+        if (pr < lo) lo = pr;
+        if (pr > hi) hi = pr;
       }
-    };
-    const a = walk(1);
-    const c = walk(-1);
-    return a + c > 0 ? a + c : 0;
-  };
-  let wide = 0;
-  let tall = 0;
-  for (let o = -1; o <= 1; o++) {
-    wide = Math.max(wide, extent(1, 0, 0, o));
-    tall = Math.max(tall, extent(0, 1, o, 0));
+    if (hi - lo + 1 > feret) feret = hi - lo + 1;
   }
   const byArea = 2 * Math.sqrt(area / Math.PI);
-  const diameter = Math.max(byArea, Math.min(Math.max(wide, tall), byArea * 1.8));
+  const diameter = Math.max(byArea, Math.min(feret, byArea * 1.8));
   return { x: cx, y: cy, diameter, level: lvl / area, background: bg / area, confidence };
 }
 
@@ -773,6 +849,7 @@ export class MotionDetector {
         sum: b.sum,
         peak: b.peak,
         sign,
+        level: c[Math.round(b.y) * w + Math.round(b.x)],
         bw: b.x1 - b.x0 + 1,
         bh: b.y1 - b.y0 + 1,
       });
