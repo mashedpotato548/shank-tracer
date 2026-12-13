@@ -38,12 +38,61 @@ export function wavesPath(w: number, h: number, phase: number): string {
   return d;
 }
 
-/** Concentric rings on a square, with an optional coloured bull's eye. */
-export function ringsSvg(rings = 8, eye?: string): string {
+/**
+ * Concentric rings on a square, with an optional coloured bull's eye. With `pin`, the rings are a
+ * green seen from above: a flagstick stands in the hole and throws its shadow across them.
+ */
+export function ringsSvg(rings = 8, eye?: string, pin = false): string {
   const step = 50 / (rings + 0.5);
   let s = `<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="${INK}"/>`;
   for (let k = rings; k >= 1; k--) s += `<circle cx="50" cy="50" r="${(k * step).toFixed(2)}" fill="${k % 2 ? PAPER : INK}"/>`;
   if (eye) s += `<circle cx="50" cy="50" r="${(step * 0.55).toFixed(2)}" fill="${eye}"/>`;
+  if (pin && eye) {
+    s += `<path d="M50 50L78 64" stroke="${INK}" stroke-width="2.2" stroke-linecap="round" opacity="0.55"/>`;
+    s += `<path d="M50 50V13" stroke="${INK}" stroke-width="4.4" stroke-linecap="round"/><path d="M50 50V13" stroke="${PAPER}" stroke-width="2.2" stroke-linecap="round"/>`;
+    s += `<path d="M51 12L73 19.5L51 27Z" fill="${eye}" stroke="${INK}" stroke-width="1.2" stroke-linejoin="round"/>`;
+  }
+  return `${s}</svg>`;
+}
+
+/**
+ * A golf hole drawn as on a scorecard, with the three patterns of the house: the fairway in
+ * mowing stripes, the bunkers in dots, the green in rings. The tee is on the left, the flag on
+ * the right, and a shot runs from one to the other.
+ */
+export function holeSvg(): string {
+  const W = 360;
+  const H = 56;
+  let s = `<svg viewBox="0 0 ${W} ${H}" aria-hidden="true">`;
+  // Fairway: a long shape, widest in the middle, mown in slanted bands.
+  const fair = 'M44 30C60 14 96 10 138 14C176 17 206 10 246 15C262 17 270 24 268 31C266 41 244 45 212 42C176 39 150 46 112 44C80 43 54 42 44 30Z';
+  s += `<clipPath id="hole-fair"><path d="${fair}"/></clipPath><g clip-path="url(#hole-fair)"><rect width="${W}" height="${H}" fill="${PAPER}"/>`;
+  for (let x = 20; x < 300; x += 18) s += `<path d="M${x} 0h9L${x - 11} ${H}h-9Z" fill="${INK}"/>`;
+  s += '</g>';
+  // Tee: a small box with its two markers, and the ball between them.
+  s += `<rect x="6" y="21" width="22" height="16" fill="${PAPER}"/><circle cx="12" cy="24.5" r="1.9" fill="${HUES.red}"/><circle cx="12" cy="33.5" r="1.9" fill="${HUES.red}"/>`;
+  // Bunkers: sand as a scatter of dots, larger at the heart.
+  const sand = (cx: number, cy: number, rx: number, ry: number) => {
+    for (let j = -3; j <= 3; j++)
+      for (let i = -5; i <= 5; i++) {
+        const x = (i + (j & 1 ? 0.5 : 0)) * 4.2;
+        const y = j * 3.6;
+        const d = (x / rx) ** 2 + (y / ry) ** 2;
+        if (d > 1) continue;
+        s += `<circle cx="${(cx + x).toFixed(1)}" cy="${(cy + y).toFixed(1)}" r="${(1.5 - 0.9 * d).toFixed(2)}" fill="${PAPER}"/>`;
+      }
+  };
+  sand(236, 50, 20, 5.5);
+  sand(286, 9, 15, 5.5);
+  // Green: rings around the hole.
+  const gx = 318;
+  const gy = 31;
+  for (let k = 5; k >= 1; k--) s += `<ellipse cx="${gx}" cy="${gy}" rx="${(k * 6.6).toFixed(1)}" ry="${(k * 4.5).toFixed(1)}" fill="${k % 2 ? PAPER : INK}"/>`;
+  // The shot: off the tee, over the fairway, down by the flag.
+  s += `<path d="M20 29C110 -4 230 2 ${gx - 3} ${gy - 1}" fill="none" stroke="${INK}" stroke-width="4.6" stroke-linecap="round"/><path d="M20 29C110 -4 230 2 ${gx - 3} ${gy - 1}" fill="none" stroke="${HUES.red}" stroke-width="2.4" stroke-linecap="round"/>`;
+  s += `<circle cx="20" cy="29" r="3.1" fill="${PAPER}" stroke="${INK}" stroke-width="1.2"/>`;
+  // Flagstick and pennant.
+  s += `<circle cx="${gx}" cy="${gy}" r="2.1" fill="${INK}"/><path d="M${gx} ${gy}V7" stroke="${INK}" stroke-width="3.2" stroke-linecap="round"/><path d="M${gx} ${gy}V7" stroke="${PAPER}" stroke-width="1.5" stroke-linecap="round"/><path d="M${gx + 0.8} 6L${gx + 15} 11L${gx + 0.8} 16Z" fill="${HUES.red}" stroke="${INK}" stroke-width="1"/>`;
   return `${s}</svg>`;
 }
 

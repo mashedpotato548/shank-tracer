@@ -1,6 +1,7 @@
 /** The gallery of saved edits: a wall of stills, newest first. */
 import { deleteEdit, listEdits, type EditMeta } from '../store/library';
 import { $, fr, html, type View } from './dom';
+import { holeSvg } from './opart';
 
 export interface LibraryActions {
   onOpen: (id: string) => void;
@@ -22,6 +23,7 @@ export function libraryView(actions: LibraryActions): View {
       <div class="lib__scroll">
         <h1 class="lib__title">Mes<br />tracés</h1>
         <p class="lib__note" data-note></p>
+        <div class="hole" aria-hidden="true">${holeSvg()}</div>
         <div class="lib__grid"></div>
       </div>
     </main>`);

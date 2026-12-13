@@ -20,6 +20,8 @@
   /* Stripe patterns, reused for rules, tracks and edges. */
   --zebra: repeating-linear-gradient(90deg, var(--white) 0 6px, var(--ink) 6px 12px);
   --ticks: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.45) 0 2px, transparent 2px 6px);
+  /* Mowing bands on the wall: a fairway cut in two directions, barely there. */
+  --mown: repeating-linear-gradient(112deg, rgba(255, 255, 255, 0.026) 0 58px, transparent 58px 116px);
 }
 
 * {
@@ -86,7 +88,7 @@ button {
 
 .home {
   padding: calc(var(--safe-t) + 10px) 24px calc(var(--safe-b) + 18px);
-  background: var(--wall);
+  background: var(--mown), var(--wall);
 }
 
 .home__top {
@@ -104,14 +106,42 @@ button {
   flex: 1;
   background: var(--paper);
   overflow: hidden;
+  container-type: size;
+}
+
+/* The shot: a tracer from the tee, at the foot of the print, up to the ball. */
+.home__print .home__shot {
+  position: absolute;
+  left: 13cqw;
+  top: calc(12cqh + 15cqw);
+  width: calc(100cqw - 13cqw - 24cqw);
+  height: calc(100cqh - 12cqh - 15cqw - 14px - 9cqh);
+  overflow: visible;
+}
+
+.home__print .home__shot path {
+  fill: none;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.home__tee {
+  position: absolute;
+  left: 13cqw;
+  bottom: calc(14px + 9cqh);
+  width: 22px;
+  height: 22px;
+  margin: 0 0 -11px -11px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--red) 0 30%, var(--ink) 32% 52%, var(--white) 54% 82%, var(--ink) 84% 100%);
 }
 
 /* A golf ball resting on the stripes: its dimples are the same game of swelling dots. */
 .home__ball {
   position: absolute;
-  right: 9%;
-  top: 12%;
-  width: min(30%, 112px);
+  right: 9cqw;
+  top: 12cqh;
+  width: 30cqw;
   aspect-ratio: 1;
 }
 
@@ -188,6 +218,17 @@ button {
   clip-path: polygon(0 0, 100% 0, calc(100% - 7px) 50%, 100% 100%, 0 100%);
 }
 
+.toast.is-waiting {
+  border-left-color: var(--white);
+  animation: wait 1.2s steps(2, jump-none) infinite;
+}
+
+@keyframes wait {
+  50% {
+    border-left-color: var(--red);
+  }
+}
+
 .toast {
   margin: 12px 0 0;
   padding: 10px 12px;
@@ -233,8 +274,25 @@ button {
   mix-blend-mode: difference;
 }
 
+/* A golf hole as on a scorecard: tee, mown fairway, sand, green and flag. */
+.hole {
+  margin: 0 0 14px;
+}
+
+.hole svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.lib .hole {
+  margin: -4px 0 22px;
+  max-width: 420px;
+}
+
 .home__lede {
-  margin: 14px 0 16px;
+  margin: 14px 0 12px;
   max-width: 21em;
   font-size: 14px;
   line-height: 1.42;
@@ -329,7 +387,7 @@ button {
 /* ───────── Library ───────── */
 
 .lib {
-  background: var(--wall);
+  background: var(--mown), var(--wall);
 }
 
 .lib__scroll {
@@ -620,6 +678,59 @@ button {
   position: relative;
   height: 10px;
   background: var(--ticks);
+}
+
+/* The progress of the analysis is a putt: the ball rolls along the line to the flag. */
+.hair--green {
+  margin-right: 22px;
+}
+
+.hair--green i::after {
+  content: '';
+  position: absolute;
+  right: -9px;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  margin-top: -9px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, var(--ink) 0 1.1px, transparent 1.4px) 0 0 / 5px 5px,
+    var(--white);
+  box-shadow: 0 0 0 2px var(--ink);
+}
+
+.hair__pin {
+  position: absolute;
+  right: -14px;
+  bottom: 50%;
+  width: 3px;
+  height: 30px;
+  background: repeating-linear-gradient(180deg, var(--white) 0 6px, var(--red) 6px 12px);
+}
+
+.hair__pin::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 0;
+  width: 13px;
+  height: 11px;
+  background: var(--red);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.hair__pin::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 16px;
+  height: 7px;
+  margin-left: -8px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 1.5px var(--white);
 }
 
 .hair i {

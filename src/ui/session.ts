@@ -14,6 +14,8 @@ export interface SessionActions {
   onBack: () => void;
   /** Opens the clip in the trimming screen, to analyse a shorter part of it. */
   onTrim?: () => void;
+  /** Asks the phone for the clip again, converted to a format every player reads. */
+  onCompatible?: () => void;
   /** Present when the edit is one of several saved ones: where it stands, and how to reach its neighbours. */
   nav?: { index: number; count: number; onPrev: () => void; onNext: () => void };
 }
@@ -53,7 +55,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
         <div class="scan__disc" aria-hidden="true"><i>${ballSvg()}</i></div>
         <div class="scan__step"><span class="label" data-step>01 / 04</span><span class="pct"><b data-pct>0</b>%</span></div>
         <h2 class="scan__title" data-title>Ouverture</h2>
-        <div class="hair"><i data-bar></i></div>
+        <div class="hair hair--green"><i data-bar></i><span class="hair__pin"></span></div>
         <p class="scan__note" data-note>Préparation de la vidéo.</p>
         <button class="cta is-quiet" data-retry hidden><span>Relancer l’analyse</span></button>
       </section>
@@ -465,7 +467,11 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       else if (code === 'no-impact') veil('Analyse', 'Impact introuvable', 'Le moment de la frappe n’a pas été trouvé. Placez la vidéo juste avant l’impact et touchez la balle.', [pick, ...trim, other]);
       else if (code === 'no-flight')
         veil('Analyse', 'Vol introuvable', 'La balle a été trouvée, mais pas son départ : trop petite, trop floue ou cachée. Vous pouvez la désigner vous-même et réessayer.', [pick, ...trim, other]);
-      else veil('Vidéo', 'Lecture impossible', err instanceof Error ? err.message : 'Ce fichier ne peut pas être lu sur cet appareil.', [{ text: 'Choisir une autre vidéo', act: actions.onBack }]);
+      else {
+        const again = actions.onCompatible ? [{ text: 'Réimporter en version compatible', act: actions.onCompatible }] : [];
+        const why = err instanceof Error ? err.message : 'Ce fichier ne peut pas être lu sur cet appareil.';
+        veil('Vidéo', 'Lecture impossible', again.length ? `${why.replace(/\.$/, '')}. iOS peut la convertir : choisissez-la de nouveau, la conversion prend un moment.` : why, [...again, { text: 'Choisir une autre vidéo', quiet: again.length > 0, act: actions.onBack }]);
+      }
     }
   };
 

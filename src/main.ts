@@ -8,6 +8,7 @@ import { libraryView } from './ui/library';
 import { guardMedia } from './ui/media';
 import type { ClipRange } from './core/analyze';
 import { sessionView } from './ui/session';
+import { pickVideo } from './ui/pick';
 import { trimView } from './ui/trim';
 
 const root = document.getElementById('app') as HTMLElement;
@@ -91,7 +92,7 @@ function trim(clip: Blob): void {
 
 function session(clip: Blob, range: ClipRange | null = null): void {
   atHome = false;
-  show(sessionView(clip, { onBack: home, onTrim: () => trim(clip) }, undefined, range));
+  show(sessionView(clip, { onBack: home, onTrim: () => trim(clip), onCompatible: () => pickVideo((file) => trim(file), { compatible: true }) }, undefined, range));
 }
 
 home();

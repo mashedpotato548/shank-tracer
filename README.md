@@ -6,7 +6,7 @@ Trace le vol de la balle de golf sur une vidéo de swing, directement sur l'iPho
 - Le tracé avance **à la vitesse réelle de la balle**, image par image, et se pose **au niveau du sol**.
   Si la vidéo s'arrête avant la chute, le tracé s'arrête en l'air : aucun atterrissage n'est inventé.
 - Export en MP4 avec le tracé incrusté, puis « Enregistrer la vidéo » dans Photos.
-- La version installée se lit sur l'accueil (« v1.6 »). L'application se met à jour seule quand on revient sur l'accueil.
+- La version installée se lit sur l'accueil (« v1.7 »). L'application se met à jour seule quand on revient sur l'accueil.
 - Tout se passe sur le téléphone : aucune vidéo n'est envoyée sur un serveur. Gratuit, sans compte.
 
 ## Installer sur l'iPhone (sans Mac)
@@ -42,6 +42,13 @@ L'icône Shank Tracer apparaît alors comme une application, en plein écran, ut
 
 Aucune distance n'est affichée. Le temps de vol est une estimation : comptez environ ±15 %, davantage quand la balle
 n'est visible que quelques dixièmes de seconde.
+
+## Importer
+
+« Importer » demande à iOS la vidéo telle qu'elle est dans la photothèque, sans la convertir : elle arrive plus vite et
+garde toute sa finesse. Si iOS la prépare quand même (longue vidéo, vidéo restée sur iCloud), l'accueil l'indique et
+l'écran suivant s'ouvre dès qu'elle arrive, sans limite de temps. Si un fichier ne peut pas être lu tel quel, l'écran
+d'erreur propose de le **réimporter en version compatible** : iOS le convertit alors, ce qui est plus long.
 
 ## Raccourcir la vidéo
 
