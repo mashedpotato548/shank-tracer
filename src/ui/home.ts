@@ -15,7 +15,7 @@ export function homeView(actions: HomeActions): View {
         <svg viewBox="0 0 400 300" preserveAspectRatio="xMidYMid slice"><path data-waves /></svg>
         <span class="wordmark wordmark--ghost">Shank<br />Tracer</span>
       </div>
-      <div class="home__side"><span class="home__mark">${markSvg(PAPER, WALL)}</span><span class="label">Golf · Traceur de vol</span></div>
+      <div class="home__side"><span class="home__mark">${markSvg(PAPER, WALL)}</span><span class="label">Golf · Traceur de vol · v${__VERSION__.split('.').slice(0, 2).join('.')}</span></div>
       <h1 class="wordmark">Shank<br />Tracer</h1>
       <p class="home__lede">Le vol de votre balle, dessiné sur votre vidéo. Même quand elle part à droite.</p>
       <nav class="menu">

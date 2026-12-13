@@ -6,6 +6,7 @@ Trace le vol de la balle de golf sur une vidéo de swing, directement sur l'iPho
 - Le tracé avance **à la vitesse réelle de la balle**, image par image, et se pose **au niveau du sol**.
   Si la vidéo s'arrête avant la chute, le tracé s'arrête en l'air : aucun atterrissage n'est inventé.
 - Export en MP4 avec le tracé incrusté, puis « Enregistrer la vidéo » dans Photos.
+- La version installée se lit sur l'accueil (« v1.4 »). L'application se met à jour seule quand on revient sur l'accueil.
 - Tout se passe sur le téléphone : aucune vidéo n'est envoyée sur un serveur. Gratuit, sans compte.
 
 ## Installer sur l'iPhone (sans Mac)

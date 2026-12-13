@@ -16,16 +16,57 @@ function show(view: View): void {
   current = view;
 }
 
+// A phone keeps a web app open for days: without this, a new version would only show after the
+// app had been fully closed. When a newer build is online, the app reloads itself onto it, but
+// only from the home screen, never in the middle of an edit.
+let atHome = false;
+let newer: string | null = null;
+
+function refresh(): void {
+  if (!newer || !atHome) return;
+  const key = `reload:${newer}`;
+  const tries = Number(sessionStorage.getItem(key) ?? 0);
+  if (tries >= 3) return;
+  sessionStorage.setItem(key, String(tries + 1));
+  // A new address is one no cache has an answer for: the page comes from the network.
+  location.replace(`./?v=${encodeURIComponent(newer)}`);
+}
+
+async function checkUpdate(): Promise<void> {
+  if (!import.meta.env.PROD || newer) return;
+  try {
+    const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const online = ((await res.json()) as { build?: string }).build;
+    if (!online || online === __BUILD__) return;
+    newer = online;
+    await navigator.serviceWorker
+      ?.getRegistration()
+      .then((r) => r?.update())
+      .catch(() => {});
+    refresh();
+  } catch {
+    /* offline: the copy at hand is the one to use */
+  }
+}
+
 function home(): void {
-  show(homeView({ onFile: (file) => session(file), onCapture: () => show(captureView({ onDone: (clip) => session(clip), onBack: home })), onLibrary: library }));
+  atHome = true;
+  refresh();
+  show(homeView({ onFile: (file) => session(file), onCapture: () => {
+        atHome = false;
+        show(captureView({ onDone: (clip) => session(clip), onBack: home }));
+      }, onLibrary: library }));
 }
 
 function library(): void {
+  atHome = false;
   show(libraryView({ onOpen: (id) => void openEdit(id), onBack: home }));
 }
 
 /** Reopens a saved edit, with its neighbours one tap away. */
 async function openEdit(id: string): Promise<void> {
+  atHome = false;
   try {
     const [edits, edit] = await Promise.all([listEdits(), loadEdit(id)]);
     const index = edits.findIndex((e) => e.id === id);
@@ -38,6 +79,7 @@ async function openEdit(id: string): Promise<void> {
 }
 
 function session(clip: Blob): void {
+  atHome = false;
   show(sessionView(clip, { onBack: home }));
 }
 
@@ -45,6 +87,10 @@ home();
 
 // Lets automated checks hand a clip to the app the way the file picker would.
 (window as unknown as { __openClip?: (b: Blob) => void }).__openClip = session;
+
+void checkUpdate();
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && void checkUpdate());
+window.addEventListener('pageshow', () => void checkUpdate());
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => void navigator.serviceWorker.register('./sw.js').catch(() => {}));
