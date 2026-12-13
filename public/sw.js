@@ -1,5 +1,6 @@
-// Offline shell: everything the app needs is cached on first visit, then refreshed in the background.
-const CACHE = 'shank-tracer-v1';
+// Offline shell: everything the app needs is cached on first visit. The page itself is fetched
+// fresh whenever the network answers, so a new version shows at the next launch.
+const CACHE = 'shank-tracer-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './manifest.webmanifest', './icon.svg'])).then(() => self.skipWaiting()));
@@ -20,12 +21,13 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     caches.open(CACHE).then(async (cache) => {
       const hit = await cache.match(req);
-      const fresh = fetch(req)
+      const fresh = fetch(req, req.mode === 'navigate' ? { cache: 'no-cache' } : undefined)
         .then((res) => {
           if (res.ok) cache.put(req, res.clone());
           return res;
         })
         .catch(() => hit);
+      if (req.mode === 'navigate') return (await fresh) ?? Response.error();
       return hit || fresh;
     }),
   );

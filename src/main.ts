@@ -1,8 +1,4 @@
-import '@fontsource-variable/bodoni-moda/opsz.css';
-import '@fontsource-variable/bodoni-moda/opsz-italic.css';
-import '@fontsource-variable/jost/wght.css';
-import '@fontsource/dm-mono/latin-300.css';
-import '@fontsource/dm-mono/latin-400.css';
+import '@fontsource-variable/archivo/wdth.css';
 import './styles.css';
 import { captureView } from './ui/capture';
 import type { View } from './ui/dom';

@@ -26,6 +26,3 @@ export function clock(seconds: number): string {
   const m = Math.floor(s / 60);
   return `${String(m).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 }
-
-/** The app mark: a ball at rest and a flight that leaves hard right. */
-export const MARK = `<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M17 49 C 21 30, 31 17, 53 12" fill="none" stroke="#D9BF86" stroke-width="1.6" stroke-linecap="round"/><circle cx="17" cy="49" r="4.2" fill="#EFE9DC"/></svg>`;

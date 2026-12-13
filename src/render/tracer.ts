@@ -7,17 +7,19 @@ export interface TracerStyle {
   color: string;
   /** Line width as a fraction of the frame's short side. */
   weight: number;
+  /** Black and white bands along the line instead of a flat colour. */
+  zebra?: boolean;
 }
 
-export const TRACER_COLORS: { name: string; value: string }[] = [
-  { name: 'Or', value: '#F2D488' },
-  { name: 'Ivoire', value: '#FFF9EC' },
-  { name: 'Carmin', value: '#F0473F' },
-  { name: 'Glacier', value: '#8ED8FF' },
-  { name: 'Menthe', value: '#86F5B5' },
+export const TRACER_COLORS: { name: string; value: string; zebra?: boolean }[] = [
+  { name: 'Vermillon', value: '#FF4A2B' },
+  { name: 'Blanc', value: '#FFFFFF' },
+  { name: 'Citron', value: '#D9F25A' },
+  { name: 'Outremer', value: '#3F5BFF' },
+  { name: 'Zèbre', value: '#FFFFFF', zebra: true },
 ];
 
-export const DEFAULT_STYLE: TracerStyle = { color: TRACER_COLORS[0].value, weight: 0.0052 };
+export const DEFAULT_STYLE: TracerStyle = { color: TRACER_COLORS[0].value, weight: 0.0056 };
 
 type Shake = Analysis['shake'];
 
@@ -109,46 +111,61 @@ export function drawTracer(
     }
   };
   const base = Math.max(1.5, Math.min(dw, dh) * style.weight);
+  const INK = '#0B0B0B';
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  // Soft halo, coloured body, then a hot white core.
+  // A flat, hard-edged line: a dark keyline so it reads on sky and turf alike, then the colour.
   trace();
+  ctx.globalAlpha = 0.6;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = base * 2.1;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
   ctx.strokeStyle = style.color;
-  ctx.globalAlpha = 0.28;
-  ctx.lineWidth = base * 3.4;
-  ctx.shadowColor = style.color;
-  ctx.shadowBlur = base * 3;
+  ctx.lineWidth = base * 1.3;
   ctx.stroke();
-  ctx.shadowBlur = 0;
-  ctx.globalAlpha = 0.95;
-  ctx.lineWidth = base * 1.25;
-  ctx.stroke();
-  ctx.globalAlpha = 0.85;
-  ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = base * 0.42;
-  ctx.stroke();
+  if (style.zebra) {
+    // Bands are laid from the lie outwards, so they stay put while the line grows.
+    ctx.lineCap = 'butt';
+    ctx.strokeStyle = INK;
+    ctx.setLineDash([base * 2.4, base * 2.4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineCap = 'round';
+  }
 
-  // Tip of the tracer: the ball itself while it flies, a quiet ring once it has landed.
+  // Tip of the tracer: the ball itself while it flies, a target on the ground once it has landed.
   const hi = Math.min(n - 1, last + 1);
   const hx = X(last) + (X(hi) - X(last)) * frac;
   const hy = Y(last) + (Y(hi) - Y(last)) * frac;
   if (Number.isFinite(hx) && Number.isFinite(hy)) {
-    ctx.globalAlpha = 1;
     if (t < path.tEnd) {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.shadowColor = style.color;
-      ctx.shadowBlur = base * 4;
+      ctx.fillStyle = INK;
       ctx.beginPath();
-      ctx.arc(hx, hy, base * 1.05, 0, Math.PI * 2);
+      ctx.arc(hx, hy, base * 1.75, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(hx, hy, base * 1.2, 0, Math.PI * 2);
       ctx.fill();
     } else {
+      // Concentric rings lying flat on the ground, opening out as the ball comes to rest.
       const k = Math.min(1, (t - path.tEnd) / 0.5);
-      ctx.strokeStyle = style.color;
-      ctx.lineWidth = Math.max(1, base * 0.5);
-      ctx.globalAlpha = 0.9 * (1 - 0.6 * k);
-      ctx.beginPath();
-      ctx.ellipse(hx, hy, base * (2 + 3.5 * k), base * (0.8 + 1.4 * k), 0, 0, Math.PI * 2);
-      ctx.stroke();
+      const ring = (rx: number, color: string, width: number, alpha: number) => {
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        ctx.ellipse(hx, hy, rx, rx * 0.4, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      };
+      const w = Math.max(1, base * 0.55);
+      for (let i = 0; i < 3; i++) {
+        const rx = base * (1.6 + (1.5 + 2.2 * k) * i);
+        ring(rx, INK, w * 2, 0.5);
+        ring(rx, i % 2 ? '#FFFFFF' : style.color, w, 1);
+      }
+      ctx.globalAlpha = 1;
     }
   }
   ctx.restore();

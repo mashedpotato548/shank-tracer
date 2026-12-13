@@ -32,7 +32,8 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
         <span class="topbar__title">Shank Tracer</span>
       </header>
       <section class="scan">
-        <div class="scan__step"><span class="label" data-step>01 / 04</span><span class="pct" data-pct>0 %</span></div>
+        <div class="scan__disc" aria-hidden="true"><i></i></div>
+        <div class="scan__step"><span class="label" data-step>01 / 04</span><span class="pct"><b data-pct>0</b>%</span></div>
         <h2 class="scan__title" data-title>Ouverture</h2>
         <div class="hair"><i data-bar></i></div>
         <p class="scan__note" data-note>Préparation de la vidéo.</p>
@@ -59,6 +60,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
   // Where the video sits inside the stage (CSS pixels).
   const box = { x: 0, y: 0, w: 1, h: 1 };
   let sheet: HTMLElement | null = null;
+  let bigPlay: HTMLElement | null = null;
   let overlay: HTMLElement | null = null;
 
   const layout = () => {
@@ -88,9 +90,9 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
     drawTracer(ctx, path, analysis.shake, analysis.width, analysis.height, frameTime, box.x, box.y, box.w, box.h, style);
     if (horizonGuide !== null) {
       const y = box.y + (horizonGuide / analysis.height) * box.h;
-      ctx.strokeStyle = 'rgba(217,191,134,0.9)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([6, 6]);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 8]);
       ctx.beginPath();
       ctx.moveTo(box.x, y);
       ctx.lineTo(box.x + box.w, y);
@@ -162,7 +164,8 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
     $(scan, '[data-step]').textContent = `${s.n} / 04`;
     $(scan, '[data-title]').textContent = s.title;
     $(scan, '[data-note]').textContent = s.note;
-    $(scan, '[data-pct]').textContent = `${Math.round(done * 100)} %`;
+    $(scan, '[data-pct]').textContent = String(Math.round(done * 100));
+    scan.style.setProperty('--p', done.toFixed(3));
     $<HTMLElement>(scan, '[data-bar]').style.width = `${done * 100}%`;
   };
 
@@ -172,6 +175,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
     const signal = abort.signal;
     closeOverlay();
     sheet?.remove();
+    bigPlay?.remove();
     sheet = null;
     scan.hidden = false;
     video.pause();
@@ -217,6 +221,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
   const showResult = () => {
     if (!analysis || !path) return;
     sheet?.remove();
+    bigPlay?.remove();
     const a = analysis;
     sheet = html(`
       <section class="sheet">
@@ -243,8 +248,10 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       </section>`);
     el.append(sheet);
     const big = $(sheet, '.bigplay');
-    // The big play button floats over the video, not inside the sheet's flow.
-    Object.assign(big.style, { position: 'fixed' });
+    // The big play button floats over the video: it lives beside the sheet, not inside it, so that
+    // the sheet sliding in and out does not carry it along.
+    el.append(big);
+    bigPlay = big;
     const playBtn = $(sheet, '[data-act="play"]');
     const rateBtn = $(sheet, '[data-act="rate"]');
     const scrub = $(sheet, '.scrub');
@@ -354,9 +361,11 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       const p = html(`<div class="panel"><div class="swatches"></div></div>`);
       const row = $(p, '.swatches');
       for (const c of TRACER_COLORS) {
-        const b = html(`<button class="swatch${c.value === style.color ? ' is-on' : ''}"><i style="background:${c.value}"></i><span class="label">${c.name}</span></button>`);
+        const on = c.value === style.color && !!c.zebra === !!style.zebra;
+        const b = html(`<button class="swatch${on ? ' is-on' : ''}${c.zebra ? ' is-zebra' : ''}"><i style="--c:${c.value}"></i><span class="label">${c.name}</span></button>`);
         b.addEventListener('click', () => {
           style.color = c.value;
+          style.zebra = !!c.zebra;
           row.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('is-on', s === b));
           draw();
         });
@@ -452,6 +461,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
     video.pause();
     picking = true;
     if (sheet) sheet.hidden = true;
+    if (bigPlay) bigPlay.hidden = true;
     const hint = html(`<p class="hint">Touchez la balle.<small>Placez la vidéo juste avant la frappe avec la réglette, puis posez le doigt sur la balle : une loupe vous aide à viser.</small></p>`);
     const bar = html(`
       <div class="pickbar">
@@ -494,6 +504,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       tap.onpointerdown = tap.onpointermove = tap.onpointerup = null;
       tap.style.touchAction = '';
       if (sheet) sheet.hidden = false;
+      if (bigPlay) bigPlay.hidden = false;
     };
     $(bar, '.cta').addEventListener('click', () => {
       end();

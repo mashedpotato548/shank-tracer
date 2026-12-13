@@ -1,4 +1,5 @@
-import { $, MARK, html, type View } from './dom';
+import { $, html, type View } from './dom';
+import { HUES, PAPER, WALL, cellsSvg, markSvg, ringsSvg, wavesPath } from './opart';
 
 export interface HomeActions {
   onFile: (file: Blob) => void;
@@ -8,34 +9,44 @@ export interface HomeActions {
 export function homeView(actions: HomeActions): View {
   const el = html(`
     <main class="view home">
-      <header class="home__top">
-        <span class="home__mark">${MARK}</span>
-        <span class="label">Golf · Traceur de vol</span>
-      </header>
-      <section class="home__hero">
-        <svg class="home__arc" viewBox="0 0 400 520" preserveAspectRatio="none" aria-hidden="true">
-          <path pathLength="1" d="M 300 510 C 304 350, 330 170, 408 56" vector-effect="non-scaling-stroke"/>
-          <circle cx="300" cy="510" r="3.2"/>
-        </svg>
-        <h1 class="wordmark"><em>Shank</em><span>Tracer</span></h1>
-        <p class="home__lede">Le vol de votre balle, dessiné sur votre vidéo. Même quand elle part à droite.</p>
-      </section>
+      <div class="home__print" aria-hidden="true">
+        <svg viewBox="0 0 400 300" preserveAspectRatio="xMidYMid slice"><path data-waves /></svg>
+        <span class="wordmark wordmark--ghost">Shank<br />Tracer</span>
+      </div>
+      <div class="home__side"><span class="home__mark">${markSvg(PAPER, WALL)}</span><span class="label">Golf · Traceur de vol</span></div>
+      <h1 class="wordmark">Shank<br />Tracer</h1>
+      <p class="home__lede">Le vol de votre balle, dessiné sur votre vidéo. Même quand elle part à droite.</p>
       <nav class="menu">
-        <button class="menu__item" data-act="capture">
-          <span class="menu__num">01</span><span class="menu__title">Filmer un swing</span><span class="menu__go">→</span>
-          <span class="menu__hint label">Caméra · tracé dès l'arrêt</span>
+        <button class="tile" data-act="capture">
+          <span class="tile__art">${ringsSvg(8, HUES.red)}</span>
+          <span class="tile__num">01</span><span class="tile__title">Filmer</span>
+          <span class="tile__hint label">Caméra de l'iPhone</span>
         </button>
-        <button class="menu__item" data-act="import">
-          <span class="menu__num">02</span><span class="menu__title">Importer une vidéo</span><span class="menu__go">→</span>
-          <span class="menu__hint label">Photothèque · Fichiers</span>
+        <button class="tile" data-act="import">
+          <span class="tile__art">${cellsSvg()}</span>
+          <span class="tile__num">02</span><span class="tile__title">Importer</span>
+          <span class="tile__hint label">Photothèque · Fichiers</span>
         </button>
       </nav>
       <footer class="home__foot">
-        <span class="label">Derrière le joueur, dans l'axe</span>
+        <span class="label">Derrière le joueur</span>
         <span class="label">Téléphone immobile</span>
       </footer>
       <input type="file" accept="video/*" hidden />
     </main>`);
+  // The stripes drift slowly: the sheet never quite sits still, as the eye expects of it.
+  const waves = $<SVGPathElement>(el, '[data-waves]');
+  const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  let raf = 0;
+  let last = 0;
+  const frame = (now: number) => {
+    raf = requestAnimationFrame(frame);
+    if (now - last < 33) return;
+    last = now;
+    waves.setAttribute('d', wavesPath(400, 300, now / 2600));
+  };
+  waves.setAttribute('d', wavesPath(400, 300, 0.6));
+  if (!still) raf = requestAnimationFrame(frame);
   const input = $<HTMLInputElement>(el, 'input');
   $(el, '[data-act="import"]').addEventListener('click', () => input.click());
   $(el, '[data-act="capture"]').addEventListener('click', actions.onCapture);
@@ -44,5 +55,5 @@ export function homeView(actions: HomeActions): View {
     input.value = '';
     if (f) actions.onFile(f);
   });
-  return { el };
+  return { el, destroy: () => cancelAnimationFrame(raf) };
 }

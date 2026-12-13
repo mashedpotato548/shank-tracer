@@ -16,9 +16,7 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@fontsource-variable/bodoni-moda": "^5.3.1",
-    "@fontsource-variable/jost": "^5.3.1",
-    "@fontsource/dm-mono": "^5.3.1",
+    "@fontsource-variable/archivo": "^5.3.1",
     "mediabunny": "^1.66.7"
   }
 }
