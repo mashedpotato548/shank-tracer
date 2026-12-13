@@ -39,6 +39,45 @@ function shakeIndex(sh: Shake, t: number): number {
 }
 
 /**
+ * Where a point of the scene (analysis pixels, with its parallax factor) falls on the canvas for
+ * the frame shown at time `t`, given where the video sits in the canvas.
+ */
+export function projector(shake: Shake, aw: number, ah: number, t: number, dx: number, dy: number, dw: number, dh: number): (x: number, y: number, rows: number) => { x: number; y: number } {
+  const si = shake.moved ? shakeIndex(shake, t) : -1;
+  const o = si >= 0 ? si * 9 : -1;
+  const m = shake.m;
+  const px = si >= 0 ? shake.px[si] : 0;
+  const py = si >= 0 ? shake.py[si] : 0;
+  const sx = dw / aw;
+  const sy = dh / ah;
+  return (x, y, rows) => {
+    if (o < 0) return { x: dx + x * sx, y: dy + y * sy };
+    const w = m[o + 6] * x + m[o + 7] * y + m[o + 8];
+    return { x: dx + ((m[o] * x + m[o + 1] * y + m[o + 2]) / w + px * rows) * sx, y: dy + ((m[o + 3] * x + m[o + 4] * y + m[o + 5]) / w + py * rows) * sy };
+  };
+}
+
+/** Handles by which the line is dragged: small targets, the one in hand filled with colour. */
+export function drawHandles(ctx: CanvasRenderingContext2D, points: ({ x: number; y: number } | null)[], active: number, color: string): void {
+  ctx.save();
+  points.forEach((p, i) => {
+    if (!p) return;
+    const disc = (r: number, fill: string) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    disc(15, '#0B0B0B');
+    disc(13, '#FFFFFF');
+    disc(9, '#0B0B0B');
+    disc(6, i === active ? color : '#FFFFFF');
+    disc(2.2, '#0B0B0B');
+  });
+  ctx.restore();
+}
+
+/**
  * Draws the tracer as it stands at video time `t`: the line runs from the lie to where the ball is
  * at that instant, so its tip travels at the ball's own speed.
  *
@@ -64,27 +103,9 @@ export function drawTracer(
   const last = Math.floor(f);
   const frac = f - last;
   // Camera motion of this frame relative to the scene the path lives in.
-  const si = shake.moved ? shakeIndex(shake, t) : -1;
-  const o = si >= 0 ? si * 9 : -1;
-  const m = shake.m;
-  const px = si >= 0 ? shake.px[si] : 0;
-  const py = si >= 0 ? shake.py[si] : 0;
-  const sx = dw / aw;
-  const sy = dh / ah;
-  const X = (i: number) => {
-    const x = path.xs[i] * aw;
-    const y = path.ys[i] * ah;
-    if (o < 0) return dx + x * sx;
-    const w = m[o + 6] * x + m[o + 7] * y + m[o + 8];
-    return dx + ((m[o] * x + m[o + 1] * y + m[o + 2]) / w + px * path.rows[i]) * sx;
-  };
-  const Y = (i: number) => {
-    const x = path.xs[i] * aw;
-    const y = path.ys[i] * ah;
-    if (o < 0) return dy + y * sy;
-    const w = m[o + 6] * x + m[o + 7] * y + m[o + 8];
-    return dy + ((m[o + 3] * x + m[o + 4] * y + m[o + 5]) / w + py * path.rows[i]) * sy;
-  };
+  const at = projector(shake, aw, ah, t, dx, dy, dw, dh);
+  const X = (i: number) => at(path.xs[i] * aw, path.ys[i] * ah, path.rows[i]).x;
+  const Y = (i: number) => at(path.xs[i] * aw, path.ys[i] * ah, path.rows[i]).y;
 
   ctx.save();
   ctx.beginPath();

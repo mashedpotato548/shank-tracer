@@ -36,9 +36,21 @@ L'icône Shank Tracer apparaît alors comme une application, en plein écran, ut
 4. **Modèle de vol** : vitesse, angle, direction, effet et inclinaison de l'axe sont ajustés pour que la trajectoire physique
    (traînée + portance de l'effet) passe par tous les points vus. La partie non vue du vol est la suite de cette trajectoire.
 
-Les chiffres affichés (portée, hauteur, vitesse) sont des estimations : comptez environ ±15 %, davantage quand la balle
-n'est visible que quelques dixièmes de seconde. Le panneau **Ajuster** permet d'indiquer le club (bois / fer), de corriger la
-hauteur, la courbe et la ligne d'horizon ; **Balle** permet de la désigner à la main si elle n'a pas été trouvée.
+Les deux chiffres affichés (hauteur, temps de vol) sont des estimations : comptez environ ±15 %, davantage quand la balle
+n'est visible que quelques dixièmes de seconde.
+
+## Corriger le tracé
+
+Si le tracé ne suit pas le vol réel, ouvrir **Ajuster** : trois points apparaissent sur la ligne (mi-montée, sommet,
+arrivée). Les faire glisser remet la ligne en place, le départ reste sur la balle. **Durée** avance ou retarde
+l'atterrissage, **Horizon** et **Club** relancent le calcul, **Réinitialiser** annule les corrections. L'export reprend le
+tracé corrigé. **Balle** permet de désigner la balle à la main si elle n'a pas été trouvée.
+
+## Caméra
+
+« Filmer » demande l'accès à la caméra et au micro : répondre « Autoriser ». iOS peut reposer la question à chaque
+ouverture de l'application. En cas de refus, l'écran propose de réessayer ou de passer par l'appareil photo de l'iPhone.
+Pour la meilleure précision, filmer avec l'appareil photo de l'iPhone puis **importer** reste le meilleur choix.
 
 ## Développement
 

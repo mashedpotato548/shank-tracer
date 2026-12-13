@@ -40,16 +40,39 @@ export function captureView(actions: CaptureActions): View {
     stream = null;
   };
 
-  const fail = (title: string, text: string) => {
-    hint.innerHTML = `${title}<small>${text}</small>`;
-    hint.hidden = false;
-    rec.disabled = true;
-    rec.style.opacity = '0.3';
+  // Without the camera the screen says why, and offers the two ways out: asking again, or
+  // filming with the phone's own camera and bringing the clip in.
+  const picker = html<HTMLInputElement>(`<input type="file" accept="video/*" hidden>`);
+  picker.addEventListener('change', () => {
+    const file = picker.files?.[0];
+    if (!file) return;
+    stop();
+    actions.onDone(file);
+  });
+  el.append(picker);
+  let notice: HTMLElement | null = null;
+  const fail = (title: string, text: string, retry: boolean) => {
+    notice?.remove();
+    notice = html(`<section class="veil"><span class="label">Caméra</span><h2>${title}</h2><p>${text}</p></section>`);
+    const button = (label: string, quiet: boolean, act: () => void) => {
+      const b = html<HTMLButtonElement>(`<button class="cta${quiet ? ' is-quiet' : ''}"><span>${label}</span>${quiet ? '' : '<i>→</i>'}</button>`);
+      b.addEventListener('click', act);
+      notice?.append(b);
+    };
+    if (retry) button('Réessayer', false, () => void start());
+    button('Importer ou filmer avec iOS', retry, () => picker.click());
+    button('Retour', true, () => {
+      stop();
+      actions.onBack();
+    });
+    el.append(notice);
   };
 
-  (async () => {
+  const start = async () => {
+    notice?.remove();
+    notice = null;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      fail('Caméra indisponible.', "Filmez avec l'appareil photo de l'iPhone, puis importez la vidéo.");
+      fail('Caméra indisponible', "Cette version d'iOS ne permet pas de filmer depuis l'application. Filmez avec l'appareil photo de l'iPhone, puis importez la vidéo.", false);
       return;
     }
     try {
@@ -66,10 +89,22 @@ export function captureView(actions: CaptureActions): View {
       video.srcObject = s;
       const st = s.getVideoTracks()[0]?.getSettings();
       if (st?.width && st.height) $(el, '[data-res]').textContent = `${Math.min(st.width, st.height)}p · ${Math.round(st.frameRate ?? 30)} i/s`;
-    } catch {
-      fail('Accès à la caméra refusé.', "Autorisez la caméra et le micro pour ce site dans Réglages, ou importez une vidéo déjà filmée.");
+    } catch (err) {
+      if (closed) return;
+      const name = (err as { name?: string } | null)?.name ?? '';
+      if (name === 'NotAllowedError' || name === 'SecurityError')
+        fail(
+          'Accès refusé',
+          'Touchez « Réessayer », puis « Autoriser » quand iOS demande la caméra et le micro. Si rien n’est demandé, fermez complètement l’application et rouvrez-la, et vérifiez dans Réglages → Apps → Safari que Caméra et Micro ne sont pas sur « Refuser ».',
+          true,
+        );
+      else if (name === 'NotFoundError' || name === 'OverconstrainedError') fail('Caméra introuvable', 'Aucune caméra arrière n’a répondu. Filmez avec l’appareil photo de l’iPhone, puis importez la vidéo.', true);
+      else if (name === 'NotReadableError' || name === 'AbortError')
+        fail('Caméra occupée', 'Une autre application utilise peut-être la caméra (appel, FaceTime, enregistrement). Fermez-la puis réessayez.', true);
+      else fail('Caméra indisponible', 'La caméra n’a pas pu démarrer. Réessayez, ou filmez avec l’appareil photo de l’iPhone puis importez la vidéo.', true);
     }
-  })();
+  };
+  void start();
 
   rec.addEventListener('click', () => {
     if (!stream) return;

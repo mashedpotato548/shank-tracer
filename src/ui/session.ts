@@ -1,8 +1,8 @@
 /** One clip, from analysis to the finished tracer: progress, player, adjustments, export. */
 import { AnalysisError, analyze, refit, type Analysis, type Stage } from '../core/analyze';
-import { buildPath, NO_ADJUST, type Adjust, type TracePath } from '../core/tracer';
+import { buildPath, HANDLES, type Adjust, type TracePath } from '../core/tracer';
 import type { Club } from '../core/track';
-import { DEFAULT_STYLE, TRACER_COLORS, drawTracer, type TracerStyle } from '../render/tracer';
+import { DEFAULT_STYLE, TRACER_COLORS, drawHandles, drawTracer, projector, type TracerStyle } from '../render/tracer';
 import { exportVideo } from '../video/export';
 import { VideoFileSource } from '../video/source';
 import { $, fr, html, type View } from './dom';
@@ -20,6 +20,9 @@ const STAGES: Record<Stage, { n: string; title: string; note: string }> = {
 
 const PLAY = '<svg viewBox="0 0 20 20"><path d="M5 2.5v15l13-7.5z"/></svg>';
 const PAUSE = '<svg viewBox="0 0 20 20"><path d="M4 2.5h4v15H4zM12 2.5h4v15h-4z"/></svg>';
+
+/** A fresh, untouched set of corrections. */
+const noAdjust = (): Adjust => ({ time: 1, nudge: Array.from({ length: HANDLES }, () => ({ x: 0, y: 0 })) });
 
 type RVFC = (cb: (now: number, meta: { mediaTime: number }) => void) => number;
 
@@ -50,13 +53,16 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
   let src: VideoFileSource | null = null;
   let analysis: Analysis | null = null;
   let path: TracePath | null = null;
-  let adjust: Adjust = { ...NO_ADJUST };
+  let adjust = noAdjust();
   let club: Club = 'auto';
   const style: TracerStyle = { ...DEFAULT_STYLE };
   let abort = new AbortController();
   let disposed = false;
   let frameTime = 0;
   let horizonGuide: number | null = null;
+  // Correcting by hand: the handles of the line are shown, and which one is under the finger.
+  let editing = false;
+  let grabbed = -1;
   // Where the video sits inside the stage (CSS pixels).
   const box = { x: 0, y: 0, w: 1, h: 1 };
   let sheet: HTMLElement | null = null;
@@ -88,6 +94,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
     ctx.clearRect(0, 0, stage.clientWidth, stage.clientHeight);
     if (!analysis || !path) return;
     drawTracer(ctx, path, analysis.shake, analysis.width, analysis.height, frameTime, box.x, box.y, box.w, box.h, style);
+    if (editing && video.paused) drawHandles(ctx, handles(), grabbed, style.color);
     if (horizonGuide !== null) {
       const y = box.y + (horizonGuide / analysis.height) * box.h;
       ctx.strokeStyle = '#FFFFFF';
@@ -99,6 +106,21 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+  };
+
+  /**
+   * Where the handles of the line sit on screen for the frame shown. A handle exists only once the
+   * line has reached it: nothing can be grabbed in a part of the flight the video does not show.
+   */
+  const handles = (): ({ x: number; y: number } | null)[] => {
+    const a = analysis;
+    const p = path;
+    if (!a || !p) return [];
+    const at = projector(a.shake, a.width, a.height, frameTime, box.x, box.y, box.w, box.h);
+    return p.knots.map((i) => {
+      if (p.t0 + i * p.step > frameTime + 1e-3 || Number.isNaN(p.xs[i])) return null;
+      return at(p.xs[i] * a.width, p.ys[i] * a.height, p.rows[i]);
+    });
   };
 
   // The overlay is redrawn for each video frame actually presented, at that frame's own timestamp:
@@ -188,8 +210,9 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       if (disposed || signal.aborted) return;
       analysis = result;
       (window as unknown as { __analysis?: Analysis }).__analysis = result;
-      adjust = { ...NO_ADJUST };
-      path = result.path;
+      (window as unknown as { __handles?: unknown }).__handles = () => (editing ? handles() : null);
+      adjust = noAdjust();
+      path = buildPath(result.track, result.width, result.height, adjust, clipEnd() - 0.1);
       scan.hidden = true;
       showResult();
     } catch (err) {
@@ -209,14 +232,97 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
 
   // ───────── Result ─────────
 
+  const clipEnd = () => (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (src?.duration ?? Infinity));
   const rebuild = () => {
     if (!analysis) return;
-    path = buildPath(analysis.track, analysis.width, analysis.height, adjust);
+    path = buildPath(analysis.track, analysis.width, analysis.height, adjust, clipEnd() - 0.1);
     draw();
     fillStats();
   };
 
   let fillStats = () => {};
+
+  // Dragging a handle. The finger moves on screen, the line lives in the scene: each move is
+  // converted through the camera motion of the frame shown, so the handle stays under the finger.
+  let aim: { x: number; y: number } | null = null;
+  let grip = { x: 0, y: 0 };
+  let dragFrame = 0;
+  let swallowTap = 0;
+  const local = (e: PointerEvent) => {
+    const r = stage.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+  const follow = () => {
+    dragFrame = 0;
+    const a = analysis;
+    const p = path;
+    if (!a || !p || !aim || grabbed < 0) return;
+    const i = p.knots[grabbed];
+    const at = projector(a.shake, a.width, a.height, frameTime, box.x, box.y, box.w, box.h);
+    const x = p.xs[i] * a.width;
+    const y = p.ys[i] * a.height;
+    const o = at(x, y, p.rows[i]);
+    const ex = at(x + 1, y, p.rows[i]);
+    const ey = at(x, y + 1, p.rows[i]);
+    const j11 = ex.x - o.x;
+    const j21 = ex.y - o.y;
+    const j12 = ey.x - o.x;
+    const j22 = ey.y - o.y;
+    const det = j11 * j22 - j12 * j21;
+    if (Math.abs(det) < 1e-9) return;
+    const rx = aim.x - o.x;
+    const ry = aim.y - o.y;
+    const nudge = adjust.nudge.map((d) => ({ ...d }));
+    // Kept within reach: a handle cannot be thrown far outside the picture.
+    const far = Math.max(a.width, a.height);
+    nudge[grabbed].x = Math.min(far, Math.max(-far, nudge[grabbed].x + (j22 * rx - j12 * ry) / det));
+    nudge[grabbed].y = Math.min(far, Math.max(-far, nudge[grabbed].y + (j11 * ry - j21 * rx) / det));
+    adjust = { ...adjust, nudge };
+    rebuild();
+  };
+  tap.addEventListener('pointerdown', (e) => {
+    if (picking || !editing || !video.paused) return;
+    const at = local(e);
+    let best = -1;
+    let bd = 34;
+    handles().forEach((h, k) => {
+      if (!h) return;
+      const d = Math.hypot(h.x - at.x, h.y - at.y);
+      if (d < bd) {
+        bd = d;
+        best = k;
+      }
+    });
+    if (best < 0) return;
+    const h = handles()[best] as { x: number; y: number };
+    grabbed = best;
+    grip = { x: at.x - h.x, y: at.y - h.y };
+    aim = null;
+    tap.setPointerCapture(e.pointerId);
+    sheet?.classList.add('is-faint');
+    draw();
+  });
+  tap.addEventListener('pointermove', (e) => {
+    if (grabbed < 0) return;
+    const at = local(e);
+    aim = { x: at.x - grip.x, y: at.y - grip.y };
+    if (!dragFrame) dragFrame = requestAnimationFrame(follow);
+  });
+  const release = () => {
+    if (grabbed < 0) return;
+    if (dragFrame) {
+      cancelAnimationFrame(dragFrame);
+      follow();
+    }
+    grabbed = -1;
+    aim = null;
+    // The tap that ends a drag must not start playback.
+    swallowTap = performance.now() + 400;
+    sheet?.classList.remove('is-faint');
+    draw();
+  };
+  tap.addEventListener('pointerup', release);
+  tap.addEventListener('pointercancel', release);
 
   const showResult = () => {
     if (!analysis || !path) return;
@@ -227,10 +333,8 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       <section class="sheet">
         <button class="bigplay" aria-label="Lire">${PLAY}</button>
         <div class="stats">
-          <div class="stat"><b data-s="carry"></b><span class="label">Portée</span></div>
           <div class="stat"><b data-s="apex"></b><span class="label">Hauteur</span></div>
-          <div class="stat"><b data-s="speed"></b><span class="label">Vitesse</span></div>
-          <div class="stat"><b data-s="time"></b><span class="label">Vol</span></div>
+          <div class="stat"><b data-s="time"></b><span class="label">Temps de vol</span></div>
         </div>
         <p class="caption" data-caption></p>
         <div class="transport">
@@ -265,9 +369,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       if (!path || !sheet) return;
       const st = path.stats;
       const set = (k: string, v: string, unit: string) => ($(sheet as HTMLElement, `[data-s="${k}"]`).innerHTML = `${v}<small>${unit}</small>`);
-      set('carry', fr(st.carry), 'm');
       set('apex', fr(st.apex), 'm');
-      set('speed', fr(path.launch.speed * 3.6), 'km/h');
       set('time', fr(st.flightTime, 1), 's');
       const seen = Math.max(0, path.seenUntil - path.t0);
       const cut = path.tEnd > duration() + 0.05;
@@ -302,7 +404,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
     playBtn.addEventListener('click', toggle);
     big.addEventListener('click', toggle);
     tap.onclick = () => {
-      if (picking) return;
+      if (picking || performance.now() < swallowTap) return;
       toggle();
     };
     const rates = [1, 0.5, 0.25];
@@ -336,6 +438,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       horizonGuide = null;
       open = open === name ? '' : name;
       tabs.forEach((t) => t.classList.toggle('is-on', t.dataset.tab === open));
+      editing = open === 'tune';
       if (open === 'tune') panels.append(tunePanel());
       if (open === 'color') panels.append(colorPanel());
       big.classList.toggle('is-hidden', !video.paused || open !== '');
@@ -378,30 +481,33 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       const hz = analysis?.horizon ?? a.height * 0.45;
       const p = html(`
         <div class="panel">
+          <p class="panel__tip"><i></i>Faites glisser les points du tracé pour le remettre sur le vol de la balle.</p>
+          <label class="slider"><span class="label">Durée</span><input type="range" data-k="time" min="60" max="160" step="1" value="${Math.round(adjust.time * 100)}"><output></output></label>
+          <label class="slider"><span class="label">Horizon</span><input type="range" data-k="horizon" min="${Math.round(a.height * 0.08)}" max="${Math.round(a.height * 0.85)}" step="1" value="${Math.round(hz)}"><output></output></label>
           <div class="seg"><span class="label">Club</span>
             <button data-club="auto">Auto</button><button data-club="driver">Bois</button><button data-club="iron">Fer</button></div>
-          <label class="slider"><span class="label">Hauteur</span><input type="range" data-k="height" min="60" max="160" step="1" value="${Math.round(adjust.height * 100)}"><output></output></label>
-          <label class="slider"><span class="label">Courbe</span><input type="range" data-k="curve" min="-30" max="30" step="1" value="${Math.round(adjust.curve)}"><output></output></label>
-          <label class="slider"><span class="label">Horizon</span><input type="range" data-k="horizon" min="${Math.round(a.height * 0.08)}" max="${Math.round(a.height * 0.85)}" step="1" value="${Math.round(hz)}"><output></output></label>
           <div class="panel__foot"><button data-reset>Réinitialiser</button></div>
         </div>`);
       const outs = () => {
         p.querySelectorAll<HTMLInputElement>('input').forEach((inp) => {
           const o = inp.nextElementSibling as HTMLElement;
           const v = Number(inp.value);
-          o.textContent = inp.dataset.k === 'height' ? `${v} %` : inp.dataset.k === 'curve' ? (v === 0 ? '0' : v > 0 ? `D ${v}` : `G ${-v}`) : `${Math.round((v / a.height) * 100)} %`;
+          o.textContent = inp.dataset.k === 'time' ? `${fr(path?.stats.flightTime ?? 0, 1)} s` : `${Math.round((v / a.height) * 100)} %`;
         });
         p.querySelectorAll<HTMLButtonElement>('[data-club]').forEach((b) => b.classList.toggle('is-on', b.dataset.club === club));
       };
       outs();
       const showEnd = () => {
-        // Adjustments are judged on the whole flight: show it.
-        if (path && frameTime < path.tEnd) {
-          video.pause();
-          frameTime = Math.min(duration(), path.tEnd + 0.01);
-          video.currentTime = Math.min(duration() - 0.01, path.tEnd + 0.01);
-        }
+        // Corrections are judged on the whole flight: show it, as far as the video goes.
+        if (!path) return;
+        // A little past the landing: the frame shown must be one in which the line is complete.
+        if (frameTime >= Math.min(path.tEnd, duration() - 0.1)) return;
+        const end = Math.min(duration() - 0.01, path.tEnd + 0.06);
+        video.pause();
+        frameTime = end;
+        video.currentTime = end;
       };
+      showEnd();
       const applyRefit = (change: { horizon?: number; club?: Club }) => {
         if (!analysis) return;
         const next = refit(analysis, change);
@@ -413,35 +519,39 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       p.addEventListener('input', (e) => {
         const inp = e.target as HTMLInputElement;
         const v = Number(inp.value);
-        if (inp.dataset.k === 'height') adjust = { ...adjust, height: v / 100 };
-        else if (inp.dataset.k === 'curve') adjust = { ...adjust, curve: v };
-        else horizonGuide = v;
-        outs();
+        if (inp.dataset.k === 'time') {
+          adjust = { ...adjust, time: v / 100 };
+          rebuild();
+        } else {
+          horizonGuide = v;
+        }
         showEnd();
-        if (inp.dataset.k === 'horizon') draw();
-        else rebuild();
+        outs();
+        draw();
       });
       p.addEventListener('change', (e) => {
         const inp = e.target as HTMLInputElement;
         if (inp.dataset.k !== 'horizon') return;
         applyRefit({ horizon: Number(inp.value) });
         horizonGuide = null;
+        showEnd();
+        outs();
         draw();
       });
       p.querySelectorAll<HTMLButtonElement>('[data-club]').forEach((b) =>
         b.addEventListener('click', () => {
           club = b.dataset.club as Club;
-          outs();
-          showEnd();
           applyRefit({ club });
+          showEnd();
+          outs();
         }),
       );
       $(p, '[data-reset]').addEventListener('click', () => {
-        adjust = { ...NO_ADJUST };
-        p.querySelector<HTMLInputElement>('[data-k="height"]')!.value = '100';
-        p.querySelector<HTMLInputElement>('[data-k="curve"]')!.value = '0';
-        outs();
+        adjust = noAdjust();
+        p.querySelector<HTMLInputElement>('[data-k="time"]')!.value = '100';
         rebuild();
+        showEnd();
+        outs();
       });
       return p;
     };
