@@ -1,7 +1,10 @@
 import { $, clock, html, type View } from './dom';
+import { pickVideo } from './pick';
 
 export interface CaptureActions {
   onDone: (clip: Blob) => void;
+  /** A clip brought in instead of filmed here. */
+  onImport?: (clip: Blob) => void;
   onBack: () => void;
 }
 
@@ -42,14 +45,11 @@ export function captureView(actions: CaptureActions): View {
 
   // Without the camera the screen says why, and offers the two ways out: asking again, or
   // filming with the phone's own camera and bringing the clip in.
-  const picker = html<HTMLInputElement>(`<input type="file" accept="video/*" hidden>`);
-  picker.addEventListener('change', () => {
-    const file = picker.files?.[0];
-    if (!file) return;
-    stop();
-    actions.onDone(file);
-  });
-  el.append(picker);
+  const pick = () =>
+    pickVideo((file) => {
+      stop();
+      (actions.onImport ?? actions.onDone)(file);
+    });
   let notice: HTMLElement | null = null;
   const fail = (title: string, text: string, retry: boolean) => {
     notice?.remove();
@@ -60,7 +60,7 @@ export function captureView(actions: CaptureActions): View {
       notice?.append(b);
     };
     if (retry) button('Réessayer', false, () => void start());
-    button('Importer ou filmer avec iOS', retry, () => picker.click());
+    button('Importer ou filmer avec iOS', retry, pick);
     button('Retour', true, () => {
       stop();
       actions.onBack();

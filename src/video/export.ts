@@ -11,7 +11,7 @@ import {
   canEncodeVideo,
   type VideoCodec,
 } from 'mediabunny';
-import type { Analysis } from '../core/analyze';
+import type { Analysis, ClipRange } from '../core/analyze';
 import type { TracePath } from '../core/tracer';
 import { drawTracer, type TracerStyle } from '../render/tracer';
 import type { VideoFileSource } from './source';
@@ -24,6 +24,8 @@ export interface ExportOptions {
   maxLongSide?: number;
   onProgress?: (fraction: number) => void;
   signal?: AbortSignal;
+  /** Only this part of the clip is exported, when it was shortened. */
+  range?: ClipRange | null;
 }
 
 export async function exportVideo(src: VideoFileSource, opts: ExportOptions): Promise<Blob> {
@@ -64,8 +66,10 @@ export async function exportVideo(src: VideoFileSource, opts: ExportOptions): Pr
 
   // Phone videos often carry a few frames, and the audio codec's lead-in, before time zero: those
   // are not part of the clip. Video starts at zero; audio keeps its lead-in by shifting everything.
+  const from = Math.max(0, opts.range?.start ?? 0);
+  const to = opts.range ? opts.range.end : Infinity;
   let shift = 0;
-  if (audio && track) {
+  if (audio && track && from === 0) {
     try {
       shift = Math.max(0, -(await track.getFirstTimestamp()));
     } catch {
@@ -79,7 +83,9 @@ export async function exportVideo(src: VideoFileSource, opts: ExportOptions): Pr
     let first = true;
     for await (const packet of sink.packets()) {
       if (opts.signal?.aborted) return;
-      const moved = shift ? packet.clone({ timestamp: packet.timestamp + shift }) : packet;
+      if (packet.timestamp < from) continue;
+      if (packet.timestamp >= to) break;
+      const moved = shift || from ? packet.clone({ timestamp: packet.timestamp - from + shift }) : packet;
       await audio.add(moved, first && config ? { decoderConfig: config } : undefined);
       first = false;
     }
@@ -87,9 +93,10 @@ export async function exportVideo(src: VideoFileSource, opts: ExportOptions): Pr
   })();
 
   const sink = new VideoSampleSink(src.video);
-  const origin = Math.max(0, src.firstTimestamp);
+  const origin = Math.max(0, src.firstTimestamp, from);
+  const span = Math.max(0.1, Math.min(src.duration, to) - origin);
   let n = 0;
-  for await (const sample of sink.samples(origin)) {
+  for await (const sample of sink.samples(origin, Number.isFinite(to) ? to : undefined)) {
     if (opts.signal?.aborted) {
       sample.close();
       await output.cancel();
@@ -104,8 +111,8 @@ export async function exportVideo(src: VideoFileSource, opts: ExportOptions): Pr
     sample.draw(ctx, 0, 0, w, h);
     sample.close();
     drawTracer(ctx, opts.path, opts.analysis.shake, opts.analysis.width, opts.analysis.height, t, 0, 0, w, h, opts.style);
-    await video.add(Math.max(0, t + shift), d > 0 ? d : undefined);
-    if (++n % 5 === 0) opts.onProgress?.(Math.min(1, t / Math.max(0.1, src.duration)));
+    await video.add(Math.max(0, t - from + shift), d > 0 ? d : undefined);
+    if (++n % 5 === 0) opts.onProgress?.(Math.min(1, (t - origin) / span));
   }
   video.close();
   await audioDone;

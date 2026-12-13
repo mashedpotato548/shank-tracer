@@ -1,5 +1,5 @@
 /** One clip, from analysis to the finished tracer: progress, player, adjustments, export. */
-import { AnalysisError, analyze, refit, type Analysis, type Stage } from '../core/analyze';
+import { AnalysisError, analyze, refit, windowed, type Analysis, type ClipRange, type Stage } from '../core/analyze';
 import { buildPath, HANDLES, type Adjust, type TracePath } from '../core/tracer';
 import type { Club } from '../core/track';
 import { DEFAULT_STYLE, TRACER_COLORS, drawHandles, drawTracer, projector, type TracerStyle } from '../render/tracer';
@@ -7,9 +7,12 @@ import { createEdit, updateEdit, type EditData } from '../store/library';
 import { exportVideo } from '../video/export';
 import { VideoFileSource } from '../video/source';
 import { $, fr, html, type View } from './dom';
+import { ballSvg } from './opart';
 
 export interface SessionActions {
   onBack: () => void;
+  /** Opens the clip in the trimming screen, to analyse a shorter part of it. */
+  onTrim?: () => void;
   /** Present when the edit is one of several saved ones: where it stands, and how to reach its neighbours. */
   nav?: { index: number; count: number; onPrev: () => void; onNext: () => void };
 }
@@ -35,7 +38,7 @@ const noAdjust = (): Adjust => ({ time: 1, nudge: Array.from({ length: HANDLES }
 
 type RVFC = (cb: (now: number, meta: { mediaTime: number }) => void) => number;
 
-export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEdit): View {
+export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEdit, kept?: ClipRange | null): View {
   const el = html(`
     <main class="view">
       <div class="stage"><video playsinline preload="auto"></video><canvas></canvas><div class="tap"></div></div>
@@ -46,11 +49,12 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
         </span>
       </header>
       <section class="scan">
-        <div class="scan__disc" aria-hidden="true"><i></i></div>
+        <div class="scan__disc" aria-hidden="true"><i>${ballSvg()}</i></div>
         <div class="scan__step"><span class="label" data-step>01 / 04</span><span class="pct"><b data-pct>0</b>%</span></div>
         <h2 class="scan__title" data-title>Ouverture</h2>
         <div class="hair"><i data-bar></i></div>
         <p class="scan__note" data-note>Préparation de la vidéo.</p>
+        <button class="cta is-quiet" data-retry hidden><span>Relancer l’analyse</span></button>
       </section>
     </main>`);
   const stage = $(el, '.stage');
@@ -80,6 +84,13 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
   let sheet: HTMLElement | null = null;
   let bigPlay: HTMLElement | null = null;
   let overlay: HTMLElement | null = null;
+  // The part of the clip in use: all of it, unless it was shortened before the analysis.
+  const range: ClipRange | null = saved ? (saved.data.range ?? null) : (kept ?? null);
+  const whole = () => (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (src?.duration ?? 1));
+  const lo = () => (range ? Math.min(range.start, whole()) : 0);
+  const hi = () => (range ? Math.min(range.end, whole()) : whole());
+  /** Position of an instant along the part in use, 0..1. */
+  const along = (t: number) => Math.min(1, Math.max(0, (t - lo()) / Math.max(0.05, hi() - lo())));
 
   const layout = () => {
     const cw = stage.clientWidth;
@@ -155,6 +166,12 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       frameTime = video.currentTime;
       draw();
     }
+    if (range && !video.paused && video.currentTime >= hi()) {
+      // The end of the part that was kept is the end of the clip.
+      video.pause();
+      frameTime = Math.min(video.currentTime, hi());
+      draw();
+    }
     syncTransport();
     raf = requestAnimationFrame(loop);
   };
@@ -204,7 +221,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     const p = path;
     if (!src || !a || !p) return null;
     try {
-      const key = Math.max(p.t0, Math.min(p.tEnd + 0.05, src.duration - 0.1));
+      const key = Math.max(p.t0, Math.min(p.tEnd + 0.05, hi() - 0.1));
       if (!still || Math.abs(still.key - key) > 0.04) {
         const s = await src.still(key, 720);
         if (!s) return null;
@@ -226,7 +243,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     const a = analysis;
     const p = path;
     if (!a || !p) return;
-    const data: EditData = { analysis: a, adjust: { time: adjust.time, nudge: adjust.nudge.map((d) => ({ ...d })) }, style: { ...style }, club };
+    const data: EditData = { analysis: a, adjust: { time: adjust.time, nudge: adjust.nudge.map((d) => ({ ...d })) }, style: { ...style }, club, range };
     const stats = { apex: p.stats.apex, flightTime: p.stats.flightTime };
     saving = saving
       .then(async () => {
@@ -248,7 +265,26 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
   // ───────── Analysis ─────────
 
   const scan = $(el, '.scan');
+  // An analysis that gives no sign of life for a while can be started again by hand.
+  const retry = $<HTMLButtonElement>(scan, '[data-retry]');
+  let beat = performance.now();
+  let lastManual: { x: number; y: number; t: number } | undefined;
+  const watchdog = window.setInterval(() => {
+    if (disposed || scan.hidden || !retry.hidden || performance.now() - beat < 25_000) return;
+    $(scan, '[data-note]').textContent = 'L’analyse ne donne plus signe de vie. Vous pouvez la relancer.';
+    retry.hidden = false;
+  }, 2000);
+  retry.addEventListener('click', () => {
+    // A fresh decoder: the one in use may be the part that stalled.
+    const used = src;
+    src = null;
+    abort.abort();
+    used?.dispose();
+    void run(lastManual);
+  });
   const setStage = (stg: Stage, f: number) => {
+    beat = performance.now();
+    retry.hidden = true;
     const s = STAGES[stg];
     const order: Stage[] = ['swing', 'ball', 'flight', 'model'];
     const weights = [0.12, 0.2, 0.6, 0.08];
@@ -271,6 +307,9 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     bigPlay?.remove();
     sheet = null;
     scan.hidden = false;
+    beat = performance.now();
+    retry.hidden = true;
+    lastManual = manual;
     video.pause();
     try {
       if (!src) {
@@ -290,7 +329,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
         showResult();
         return;
       }
-      const result = await analyze(src, { onProgress: setStage, signal, manualBall: manual, club });
+      const result = await analyze(range ? windowed(src, range) : src, { onProgress: setStage, signal, manualBall: manual, club });
       if (disposed || signal.aborted) return;
       analysis = result;
       (window as unknown as { __analysis?: Analysis }).__analysis = result;
@@ -306,17 +345,18 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       if (code === 'aborted') return;
       const pick = { text: 'Désigner la balle', act: () => startPick() };
       const other = { text: 'Choisir une autre vidéo', quiet: true, act: actions.onBack };
-      if (code === 'no-ball') veil('Analyse', 'Balle introuvable', 'La balle n’a pas été repérée au sol avant la frappe. Montrez-la sur l’image et l’analyse repart de là.', [pick, other]);
-      else if (code === 'no-impact') veil('Analyse', 'Impact introuvable', 'Le moment de la frappe n’a pas été trouvé. Placez la vidéo juste avant l’impact et touchez la balle.', [pick, other]);
+      const trim = actions.onTrim ? [{ text: 'Raccourcir la vidéo', quiet: true, act: actions.onTrim }] : [];
+      if (code === 'no-ball') veil('Analyse', 'Balle introuvable', 'La balle n’a pas été repérée au sol avant la frappe. Montrez-la sur l’image et l’analyse repart de là.', [pick, ...trim, other]);
+      else if (code === 'no-impact') veil('Analyse', 'Impact introuvable', 'Le moment de la frappe n’a pas été trouvé. Placez la vidéo juste avant l’impact et touchez la balle.', [pick, ...trim, other]);
       else if (code === 'no-flight')
-        veil('Analyse', 'Vol introuvable', 'La balle a été trouvée, mais pas son départ : trop petite, trop floue ou cachée. Vous pouvez la désigner vous-même et réessayer.', [pick, other]);
+        veil('Analyse', 'Vol introuvable', 'La balle a été trouvée, mais pas son départ : trop petite, trop floue ou cachée. Vous pouvez la désigner vous-même et réessayer.', [pick, ...trim, other]);
       else veil('Vidéo', 'Lecture impossible', err instanceof Error ? err.message : 'Ce fichier ne peut pas être lu sur cet appareil.', [{ text: 'Choisir une autre vidéo', act: actions.onBack }]);
     }
   };
 
   // ───────── Result ─────────
 
-  const clipEnd = () => (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (src?.duration ?? Infinity));
+  const clipEnd = () => hi();
   const rebuild = () => {
     if (!analysis) return;
     path = buildPath(analysis.track, analysis.width, analysis.height, adjust, clipEnd() - 0.1);
@@ -448,7 +488,6 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     const knob = $<HTMLElement>(sheet, '.scrub__knob');
     const impact = $<HTMLElement>(sheet, '.scrub__impact');
     const panels = $(sheet, '[data-panels]');
-    const duration = () => (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (src?.duration ?? 1));
 
     fillStats = () => {
       if (!path || !sheet) return;
@@ -457,17 +496,17 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       set('apex', fr(st.apex), 'm');
       set('time', fr(st.flightTime, 1), 's');
       const seen = Math.max(0, path.seenUntil - path.t0);
-      const cut = path.tEnd > duration() + 0.05;
+      const cut = path.tEnd > hi() + 0.05;
       $(sheet as HTMLElement, '[data-caption]').textContent =
         `Balle suivie ${fr(seen, 2)} s · suite calculée` + (cut ? ' · la vidéo s’arrête avant la chute' : '');
-      impact.style.left = `${(path.t0 / duration()) * 100}%`;
+      impact.style.left = `${along(path.t0) * 100}%`;
     };
     fillStats();
 
     let scrubbing = false;
     syncTransport = () => {
       if (!sheet) return;
-      const f = Math.min(1, Math.max(0, (scrubbing ? video.currentTime : frameTime || video.currentTime) / duration()));
+      const f = along(scrubbing ? video.currentTime : frameTime || video.currentTime);
       fill.style.width = `${f * 100}%`;
       knob.style.left = `${f * 100}%`;
       const playing = !video.paused && !video.ended;
@@ -482,7 +521,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     const play = () => {
       if (!path) return;
       // Replays start a moment before the strike rather than at the very beginning of the clip.
-      if (video.ended || video.currentTime >= duration() - 0.05 || video.currentTime > path.tEnd + 0.4) video.currentTime = Math.max(0, path.t0 - 1.6);
+      if (video.ended || video.currentTime >= hi() - 0.05 || video.currentTime > path.tEnd + 0.4 || video.currentTime < lo() - 0.05) video.currentTime = Math.max(lo(), path.t0 - 1.6);
       void video.play().catch(() => {});
     };
     const toggle = () => (video.paused || video.ended ? play() : video.pause());
@@ -502,7 +541,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     const seekTo = (e: PointerEvent) => {
       const r = scrub.getBoundingClientRect();
       const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-      video.currentTime = f * duration();
+      video.currentTime = lo() + f * (hi() - lo());
     };
     scrub.addEventListener('pointerdown', (e) => {
       scrubbing = true;
@@ -587,8 +626,8 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
         // Corrections are judged on the whole flight: show it, as far as the video goes.
         if (!path) return;
         // A little past the landing: the frame shown must be one in which the line is complete.
-        if (frameTime >= Math.min(path.tEnd, duration() - 0.1)) return;
-        const end = Math.min(duration() - 0.01, path.tEnd + 0.06);
+        if (frameTime >= Math.min(path.tEnd, hi() - 0.1)) return;
+        const end = Math.min(hi() - 0.01, path.tEnd + 0.06);
         video.pause();
         frameTime = end;
         video.currentTime = end;
@@ -643,7 +682,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     };
 
     // Start just before the strike; play if the browser lets us without a fresh tap.
-    video.currentTime = Math.max(0, a.path.t0 - 1.6);
+    video.currentTime = Math.max(lo(), a.path.t0 - 1.6);
     frameTime = video.currentTime;
     void video.play().catch(() => {});
     syncTransport();
@@ -670,18 +709,18 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     const scrub = $(bar, '.scrub');
     const fill = $<HTMLElement>(bar, '.scrub__fill');
     const knob = $<HTMLElement>(bar, '.scrub__knob');
-    const duration = () => (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (src?.duration ?? 1));
     const place = () => {
-      const f = video.currentTime / duration();
+      const f = along(video.currentTime);
       fill.style.width = `${f * 100}%`;
       knob.style.left = `${f * 100}%`;
     };
-    if (analysis) video.currentTime = Math.max(0, analysis.path.t0 - 0.25);
+    if (analysis) video.currentTime = Math.max(lo(), analysis.path.t0 - 0.25);
+    else if (video.currentTime < lo() || video.currentTime > hi()) video.currentTime = lo();
     place();
     let drag = false;
     const seek = (e: PointerEvent) => {
       const r = scrub.getBoundingClientRect();
-      video.currentTime = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * duration();
+      video.currentTime = lo() + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (hi() - lo());
       place();
     };
     scrub.addEventListener('pointerdown', (e) => {
@@ -777,7 +816,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     v.insertBefore(bar, v.querySelector('.cta'));
     const fillBar = $<HTMLElement>(bar, 'i');
     try {
-      const out = await exportVideo(src, { path, analysis, style, signal: ctl.signal, onProgress: (f) => (fillBar.style.width = `${Math.round(f * 100)}%`) });
+      const out = await exportVideo(src, { path, analysis, style, range, signal: ctl.signal, onProgress: (f) => (fillBar.style.width = `${Math.round(f * 100)}%`) });
       if (disposed) return;
       const file = new File([out], `shank-tracer-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.mp4`, { type: 'video/mp4' });
       const link = URL.createObjectURL(file);
@@ -820,6 +859,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       // A change still waiting to be written is written now.
       if (saveTimer) saveNow();
       disposed = true;
+      clearInterval(watchdog);
       abort.abort();
       cancelAnimationFrame(raf);
       ro.disconnect();

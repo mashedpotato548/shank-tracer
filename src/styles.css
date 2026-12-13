@@ -89,15 +89,36 @@ button {
   background: var(--wall);
 }
 
-/* A print pinned to the wall, running off the left edge. */
-.home__print {
+.home__top {
   position: relative;
   z-index: 1;
   flex: 1;
   min-height: 150px;
-  margin: 0 46px 0 -24px;
+  margin: 0 -24px;
+  display: flex;
+}
+
+/* A print pinned to the wall, running off the left edge. */
+.home__print {
+  position: relative;
+  flex: 1;
   background: var(--paper);
   overflow: hidden;
+}
+
+/* A golf ball resting on the stripes: its dimples are the same game of swelling dots. */
+.home__ball {
+  position: absolute;
+  right: 9%;
+  top: 12%;
+  width: min(30%, 112px);
+  aspect-ratio: 1;
+}
+
+.home__print .home__ball svg {
+  position: static;
+  width: 100%;
+  height: 100%;
 }
 
 .home__print svg {
@@ -114,14 +135,67 @@ button {
 }
 
 .home__side {
-  position: absolute;
-  top: calc(var(--safe-t) + 10px);
-  right: 0;
+  flex: none;
   width: 46px;
+  margin-left: 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 14px;
+  overflow: hidden;
+}
+
+.home__side > * {
+  flex: none;
+}
+
+/* The flagstick: striped like the real ones, its pennant flying, the cup at its foot. */
+.home__side .pin {
+  flex: 1;
+  min-height: 0;
+}
+
+.pin {
+  position: relative;
+  width: 4px;
+  margin-bottom: 9px;
+  background: repeating-linear-gradient(180deg, var(--white) 0 11px, var(--red) 11px 22px);
+}
+
+.pin__flag {
+  position: absolute;
+  left: 4px;
+  top: 0;
+  width: 17px;
+  height: 15px;
+  background: var(--red);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.pin__cup {
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  width: 26px;
+  height: 10px;
+  margin-left: -13px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--ink) 0 34%, var(--white) 36% 64%, var(--ink) 66% 100%);
+}
+
+/* A number carried on a little flag. */
+.pennant {
+  clip-path: polygon(0 0, 100% 0, calc(100% - 7px) 50%, 100% 100%, 0 100%);
+}
+
+.toast {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-left: 6px solid var(--red);
+  background: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--soft);
 }
 
 .home__side .label {
@@ -238,7 +312,7 @@ button {
 }
 
 .shelf b {
-  padding: 5px 8px 4px;
+  padding: 5px 14px 4px 8px;
   background: var(--ink);
   color: var(--white);
   font-weight: 800;
@@ -324,7 +398,7 @@ button {
   position: absolute;
   left: 0;
   top: 0;
-  padding: 5px 7px 4px;
+  padding: 5px 14px 4px 7px;
   background: var(--white);
   color: var(--ink);
   font-weight: 800;
@@ -479,8 +553,8 @@ button {
   background: rgba(11, 11, 11, 0.84);
 }
 
-/* Two sets of rings sliding over one another: the moiré turns while the work is done, and the
-   disc is uncovered clockwise as the analysis advances. */
+/* A golf ball turning on itself while the work is done; it is uncovered clockwise as the
+   analysis advances. */
 .scan__disc {
   position: absolute;
   left: 50%;
@@ -490,7 +564,6 @@ button {
   margin-left: calc(min(74vw, 46vh, 330px) / -2);
   border-radius: 50%;
   overflow: hidden;
-  background: repeating-radial-gradient(circle closest-side, var(--paper) 0 3.6%, var(--ink) 3.6% 7.2%);
   -webkit-mask-image: conic-gradient(#000 calc(var(--p) * 360deg), rgba(0, 0, 0, 0.2) 0);
   mask-image: conic-gradient(#000 calc(var(--p) * 360deg), rgba(0, 0, 0, 0.2) 0);
 }
@@ -498,27 +571,18 @@ button {
 .scan__disc i {
   position: absolute;
   inset: 0;
-  border-radius: 50%;
-  background: repeating-radial-gradient(circle closest-side, var(--white) 0 3.6%, #000 3.6% 7.2%);
-  mix-blend-mode: difference;
-  animation: orbit 9s linear infinite;
+  animation: orbit 14s linear infinite;
+}
+
+.scan__disc svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 @keyframes orbit {
-  0% {
-    transform: translate(5%, 0);
-  }
-  25% {
-    transform: translate(0, 5%);
-  }
-  50% {
-    transform: translate(-5%, 0);
-  }
-  75% {
-    transform: translate(0, -5%);
-  }
-  100% {
-    transform: translate(5%, 0);
+  to {
+    transform: rotate(360deg);
   }
 }
 
@@ -1054,6 +1118,109 @@ input[type='range']::-moz-range-thumb {
   letter-spacing: 0.1em;
 }
 
+/* ───────── Trim ───────── */
+
+.trim .stage video {
+  object-fit: contain;
+  object-position: 50% 22%;
+}
+
+.trim .transport {
+  grid-template-columns: 38px 1fr 44px;
+  padding: 16px 0 18px;
+}
+
+.trim [data-act='all'] {
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  border: 2px solid var(--rule);
+}
+
+/* The clip as a strip of ticks; what is kept is solid, between two flags. */
+.cut {
+  position: relative;
+  height: 44px;
+  touch-action: none;
+}
+
+.cut.is-off {
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+.cut::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(50% - 5px);
+  height: 10px;
+  background: var(--ticks);
+}
+
+.cut__keep {
+  position: absolute;
+  top: calc(50% - 5px);
+  height: 10px;
+  background: var(--white);
+}
+
+.cut__head {
+  position: absolute;
+  top: calc(50% - 9px);
+  width: 2px;
+  height: 18px;
+  margin-left: -1px;
+  background: var(--red);
+}
+
+/* Flagsticks planted at both ends: the pennants face each other. */
+.cut__flag {
+  position: absolute;
+  top: -8px;
+  bottom: 6px;
+  width: 4px;
+  margin-left: -2px;
+  background: repeating-linear-gradient(180deg, var(--white) 0 6px, var(--red) 6px 12px);
+}
+
+.cut__flag::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 4px;
+  width: 15px;
+  height: 13px;
+  background: var(--white);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.cut__flag--end::before {
+  left: auto;
+  right: 4px;
+  background: var(--red);
+  clip-path: polygon(100% 0, 0 50%, 100% 100%);
+}
+
+.cut__flag::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 16px;
+  height: 7px;
+  margin-left: -8px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--ink) 0 36%, var(--white) 38% 100%);
+}
+
+.cut__flag.is-held {
+  filter: drop-shadow(0 0 0 var(--white));
+  transform: scaleY(1.12);
+  transform-origin: 50% 100%;
+}
+
 /* ───────── Capture ───────── */
 
 .cam video {
@@ -1221,7 +1388,6 @@ input[type='range']::-moz-range-thumb {
 @media (prefers-reduced-motion: reduce) {
   .scan__disc i {
     animation: none;
-    transform: translate(4%, 2%);
   }
 }
 

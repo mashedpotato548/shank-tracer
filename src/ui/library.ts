@@ -47,7 +47,7 @@ export function libraryView(actions: LibraryActions): View {
       const card = html(`
         <article class="card">
           <button class="card__open" aria-label="Ouvrir le tracé">
-            <span class="card__num">${String(edits.length - i).padStart(2, '0')}</span>
+            <span class="card__num pennant">${String(edits.length - i).padStart(2, '0')}</span>
           </button>
           <div class="card__meta">
             <b>${fr(e.apex)} m · ${fr(e.flightTime, 1)} s</b>

@@ -47,6 +47,34 @@ export function ringsSvg(rings = 8, eye?: string): string {
   return `${s}</svg>`;
 }
 
+/**
+ * A golf ball as a swelling grid: the dimples are a flat lattice of dots pushed onto a sphere,
+ * so they flatten and crowd towards the rim.
+ */
+export function ballSvg(ground = PAPER, dimple = INK): string {
+  const R = 48;
+  const gap = 0.168;
+  const dot = 0.062;
+  let s = `<svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="${R + 1.4}" fill="${dimple}"/><circle cx="50" cy="50" r="${R}" fill="${ground}"/>`;
+  for (let j = -8; j <= 8; j++) {
+    for (let i = -8; i <= 8; i++) {
+      const u = (i + (j & 1 ? 0.5 : 0)) * gap;
+      const v = j * gap * 0.866;
+      const rho = Math.hypot(u, v);
+      if (rho > 0.97) continue;
+      // Distance on the flat lattice becomes an angle from the centre of the ball.
+      const theta = rho * (Math.PI / 2) * 0.96;
+      const r = Math.sin(theta);
+      const k = rho > 1e-6 ? r / rho : (Math.PI / 2) * 0.96;
+      const turn = (Math.atan2(v, u) * 180) / Math.PI;
+      const cx = 50 + u * k * R;
+      const cy = 50 + v * k * R;
+      s += `<ellipse cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" rx="${(dot * R * Math.cos(theta) * 1.12).toFixed(2)}" ry="${(dot * R).toFixed(2)}" transform="rotate(${turn.toFixed(1)} ${cx.toFixed(2)} ${cy.toFixed(2)})" fill="${dimple}"/>`;
+    }
+  }
+  return `${s}</svg>`;
+}
+
 /** A square of colour cells: each holds a diamond that plays against its ground. */
 export function cellsSvg(): string {
   const H = HUES;
@@ -67,6 +95,10 @@ export function cellsSvg(): string {
     const y = Math.floor(i / 3) * 30;
     s += `<rect x="${x}" y="${y}" width="30" height="30" fill="${ground}"/><path d="M${x + 15} ${y + 3}L${x + 27} ${y + 15}L${x + 15} ${y + 27}L${x + 3} ${y + 15}Z" fill="${diamond}"/>`;
   });
+  // Stitched lines through the diamonds: the argyle of a golf jumper.
+  let stitch = '';
+  for (let c = -60; c <= 150; c += 30) stitch += `M${c} 0L${c + 90} 90M${c + 90} 0L${c} 90`;
+  s += `<path d="${stitch}" fill="none" stroke="${PAPER}" stroke-width="0.9" stroke-dasharray="2.4 2.2"/>`;
   return `${s}</svg>`;
 }
 

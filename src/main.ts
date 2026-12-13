@@ -5,7 +5,9 @@ import type { View } from './ui/dom';
 import { listEdits, loadEdit } from './store/library';
 import { homeView } from './ui/home';
 import { libraryView } from './ui/library';
+import type { ClipRange } from './core/analyze';
 import { sessionView } from './ui/session';
+import { trimView } from './ui/trim';
 
 const root = document.getElementById('app') as HTMLElement;
 let current: View | null = null;
@@ -44,7 +46,9 @@ async function checkUpdate(): Promise<void> {
       ?.getRegistration()
       .then((r) => r?.update())
       .catch(() => {});
-    refresh();
+    // Not at once: coming back from the photo picker also brings the app to the foreground, and
+    // the video just chosen must not be lost to a reload.
+    window.setTimeout(refresh, 4000);
   } catch {
     /* offline: the copy at hand is the one to use */
   }
@@ -53,9 +57,9 @@ async function checkUpdate(): Promise<void> {
 function home(): void {
   atHome = true;
   refresh();
-  show(homeView({ onFile: (file) => session(file), onCapture: () => {
+  show(homeView({ onFile: (file) => trim(file), onCapture: () => {
         atHome = false;
-        show(captureView({ onDone: (clip) => session(clip), onBack: home }));
+        show(captureView({ onDone: (clip) => session(clip), onImport: (clip) => trim(clip), onBack: home }));
       }, onLibrary: library }));
 }
 
@@ -78,15 +82,21 @@ async function openEdit(id: string): Promise<void> {
   }
 }
 
-function session(clip: Blob): void {
+/** A clip just chosen: the player may keep only part of it, then starts the analysis. */
+function trim(clip: Blob): void {
   atHome = false;
-  show(sessionView(clip, { onBack: home }));
+  show(trimView(clip, { onDone: (range) => session(clip, range), onBack: home }));
+}
+
+function session(clip: Blob, range: ClipRange | null = null): void {
+  atHome = false;
+  show(sessionView(clip, { onBack: home, onTrim: () => trim(clip) }, undefined, range));
 }
 
 home();
 
 // Lets automated checks hand a clip to the app the way the file picker would.
-(window as unknown as { __openClip?: (b: Blob) => void }).__openClip = session;
+(window as unknown as { __openClip?: (b: Blob) => void }).__openClip = (b) => session(b);
 
 void checkUpdate();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && void checkUpdate());

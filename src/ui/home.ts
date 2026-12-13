@@ -1,6 +1,7 @@
 import { listEdits } from '../store/library';
 import { $, html, type View } from './dom';
-import { HUES, PAPER, WALL, cellsSvg, markSvg, ringsSvg, wavesPath } from './opart';
+import { HUES, PAPER, WALL, ballSvg, cellsSvg, markSvg, ringsSvg, wavesPath } from './opart';
+import { pickVideo } from './pick';
 
 export interface HomeActions {
   onFile: (file: Blob) => void;
@@ -11,11 +12,18 @@ export interface HomeActions {
 export function homeView(actions: HomeActions): View {
   const el = html(`
     <main class="view home">
-      <div class="home__print" aria-hidden="true">
-        <svg viewBox="0 0 400 300" preserveAspectRatio="xMidYMid slice"><path data-waves /></svg>
-        <span class="wordmark wordmark--ghost">Shank<br />Tracer</span>
+      <div class="home__top">
+        <div class="home__print" aria-hidden="true">
+          <svg viewBox="0 0 400 300" preserveAspectRatio="xMidYMid slice"><path data-waves /></svg>
+          <span class="home__ball">${ballSvg()}</span>
+          <span class="wordmark wordmark--ghost">Shank<br />Tracer</span>
+        </div>
+        <div class="home__side">
+          <span class="home__mark">${markSvg(PAPER, WALL)}</span>
+          <span class="label">v${__VERSION__.split('.').slice(0, 2).join('.')} · Golf · Traceur de vol</span>
+          <span class="pin" aria-hidden="true"><i class="pin__flag"></i><i class="pin__cup"></i></span>
+        </div>
       </div>
-      <div class="home__side"><span class="home__mark">${markSvg(PAPER, WALL)}</span><span class="label">Golf · Traceur de vol · v${__VERSION__.split('.').slice(0, 2).join('.')}</span></div>
       <h1 class="wordmark">Shank<br />Tracer</h1>
       <p class="home__lede">Le vol de votre balle, dessiné sur votre vidéo. Même quand elle part à droite.</p>
       <nav class="menu">
@@ -30,12 +38,12 @@ export function homeView(actions: HomeActions): View {
           <span class="tile__hint label">Photothèque · Fichiers</span>
         </button>
       </nav>
-      <button class="cta shelf" data-act="library" hidden><span>Mes tracés</span><b data-count></b><i>→</i></button>
+      <button class="cta shelf" data-act="library" hidden><span>Mes tracés</span><b class="pennant" data-count></b><i>→</i></button>
       <footer class="home__foot">
         <span class="label">Derrière le joueur</span>
         <span class="label">Téléphone immobile</span>
       </footer>
-      <input type="file" accept="video/*" hidden />
+      <p class="toast" data-toast hidden></p>
     </main>`);
   // The stripes drift slowly: the sheet never quite sits still, as the eye expects of it.
   const waves = $<SVGPathElement>(el, '[data-waves]');
@@ -61,13 +69,14 @@ export function homeView(actions: HomeActions): View {
       $(el, '.home__foot').hidden = true;
     })
     .catch(() => {});
-  const input = $<HTMLInputElement>(el, 'input');
-  $(el, '[data-act="import"]').addEventListener('click', () => input.click());
-  $(el, '[data-act="capture"]').addEventListener('click', actions.onCapture);
-  input.addEventListener('change', () => {
-    const f = input.files?.[0];
-    input.value = '';
-    if (f) actions.onFile(f);
+  const toast = $(el, '[data-toast]');
+  $(el, '[data-act="import"]').addEventListener('click', () => {
+    toast.hidden = true;
+    pickVideo(actions.onFile, () => {
+      toast.textContent = 'iOS a transmis une vidéo vide : elle est peut-être encore en cours de téléchargement depuis iCloud. Réessayez dans un instant.';
+      toast.hidden = false;
+    });
   });
+  $(el, '[data-act="capture"]').addEventListener('click', actions.onCapture);
   return { el, destroy: () => cancelAnimationFrame(raf) };
 }

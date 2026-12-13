@@ -39,6 +39,43 @@ export interface FrameSource {
   audio?(): Promise<{ sampleRate: number; samples: Float32Array } | null>;
 }
 
+/** The part of a clip the player chose to keep, in the clip's own time (s). */
+export interface ClipRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * The same clip, seen only between two instants. Times stay those of the whole clip, so nothing
+ * downstream has to convert them; frames and sound outside the window simply do not exist.
+ */
+export function windowed(src: FrameSource, range: ClipRange): FrameSource {
+  const { start, end } = range;
+  const audio = src.audio?.bind(src);
+  return {
+    width: src.width,
+    height: src.height,
+    duration: Math.min(src.duration, end),
+    async *frames(a: number, b: number, maxLongSide: number) {
+      const from = Math.max(a, start);
+      const to = Math.min(b, end);
+      if (to <= from) return;
+      yield* src.frames(from, to, maxLongSide);
+    },
+    audio: audio
+      ? async () => {
+          const sound = await audio();
+          if (!sound) return null;
+          const samples = sound.samples.slice();
+          const n = samples.length;
+          samples.fill(0, 0, Math.min(n, Math.max(0, Math.floor(start * sound.sampleRate))));
+          samples.fill(0, Math.min(n, Math.max(0, Math.ceil(end * sound.sampleRate))));
+          return { sampleRate: sound.sampleRate, samples };
+        }
+      : undefined,
+  };
+}
+
 export type Stage = 'swing' | 'ball' | 'flight' | 'model';
 
 export interface AnalyzeOptions {

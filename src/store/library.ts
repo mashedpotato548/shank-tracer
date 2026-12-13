@@ -2,7 +2,7 @@
  * The player's saved edits, kept on the device (IndexedDB). Three stores share an id: a light
  * record for the gallery, the analysis with the corrections made to it, and the clip itself.
  */
-import type { Analysis } from '../core/analyze';
+import type { Analysis, ClipRange } from '../core/analyze';
 import type { Adjust } from '../core/tracer';
 import type { Club } from '../core/track';
 import type { TracerStyle } from '../render/tracer';
@@ -24,6 +24,8 @@ export interface EditData {
   adjust: Adjust;
   style: TracerStyle;
   club: Club;
+  /** The part of the clip that was kept, when it was shortened before the analysis. */
+  range?: ClipRange | null;
 }
 
 export interface EditSummary {
