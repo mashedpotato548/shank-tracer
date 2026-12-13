@@ -60,6 +60,21 @@ export class VideoFileSource implements FrameSource {
     }
   }
 
+  /** One frame, the one shown at time `t`, on a canvas of its own. */
+  async still(t: number, maxLongSide: number): Promise<{ canvas: HTMLCanvasElement; t: number } | null> {
+    const { w, h } = this.scaled(maxLongSide);
+    const sink = new VideoSampleSink(this.video);
+    const sample = (await sink.getSample(Math.max(t, this.firstTimestamp))) ?? (await sink.getSample(this.firstTimestamp));
+    if (!sample) return null;
+    const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+    ctx.imageSmoothingQuality = 'high';
+    sample.draw(ctx, 0, 0, w, h);
+    const at = sample.timestamp;
+    sample.close();
+    return { canvas, t: at };
+  }
+
   /** Mono mix of the sound track (capped to 3 minutes). */
   async audio(): Promise<{ sampleRate: number; samples: Float32Array } | null> {
     const track = this.audioTrack;

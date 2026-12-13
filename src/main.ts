@@ -2,7 +2,9 @@ import '@fontsource-variable/archivo/wdth.css';
 import './styles.css';
 import { captureView } from './ui/capture';
 import type { View } from './ui/dom';
+import { listEdits, loadEdit } from './store/library';
 import { homeView } from './ui/home';
+import { libraryView } from './ui/library';
 import { sessionView } from './ui/session';
 
 const root = document.getElementById('app') as HTMLElement;
@@ -15,7 +17,24 @@ function show(view: View): void {
 }
 
 function home(): void {
-  show(homeView({ onFile: (file) => session(file), onCapture: () => show(captureView({ onDone: (clip) => session(clip), onBack: home })) }));
+  show(homeView({ onFile: (file) => session(file), onCapture: () => show(captureView({ onDone: (clip) => session(clip), onBack: home })), onLibrary: library }));
+}
+
+function library(): void {
+  show(libraryView({ onOpen: (id) => void openEdit(id), onBack: home }));
+}
+
+/** Reopens a saved edit, with its neighbours one tap away. */
+async function openEdit(id: string): Promise<void> {
+  try {
+    const [edits, edit] = await Promise.all([listEdits(), loadEdit(id)]);
+    const index = edits.findIndex((e) => e.id === id);
+    if (!edit || index < 0) return library();
+    const step = (d: number) => () => void openEdit(edits[(index + d + edits.length) % edits.length].id);
+    show(sessionView(edit.clip, { onBack: library, nav: { index, count: edits.length, onPrev: step(-1), onNext: step(1) } }, { id, data: edit.data }));
+  } catch {
+    library();
+  }
 }
 
 function session(clip: Blob): void {

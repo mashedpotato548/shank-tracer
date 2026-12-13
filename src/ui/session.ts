@@ -3,12 +3,21 @@ import { AnalysisError, analyze, refit, type Analysis, type Stage } from '../cor
 import { buildPath, HANDLES, type Adjust, type TracePath } from '../core/tracer';
 import type { Club } from '../core/track';
 import { DEFAULT_STYLE, TRACER_COLORS, drawHandles, drawTracer, projector, type TracerStyle } from '../render/tracer';
+import { createEdit, updateEdit, type EditData } from '../store/library';
 import { exportVideo } from '../video/export';
 import { VideoFileSource } from '../video/source';
 import { $, fr, html, type View } from './dom';
 
 export interface SessionActions {
   onBack: () => void;
+  /** Present when the edit is one of several saved ones: where it stands, and how to reach its neighbours. */
+  nav?: { index: number; count: number; onPrev: () => void; onNext: () => void };
+}
+
+/** An edit reopened from the library: nothing is analysed again. */
+export interface SavedEdit {
+  id: string;
+  data: EditData;
 }
 
 const STAGES: Record<Stage, { n: string; title: string; note: string }> = {
@@ -26,13 +35,15 @@ const noAdjust = (): Adjust => ({ time: 1, nudge: Array.from({ length: HANDLES }
 
 type RVFC = (cb: (now: number, meta: { mediaTime: number }) => void) => number;
 
-export function sessionView(clip: Blob, actions: SessionActions): View {
+export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEdit): View {
   const el = html(`
     <main class="view">
       <div class="stage"><video playsinline preload="auto"></video><canvas></canvas><div class="tap"></div></div>
       <header class="topbar">
         <button class="topbar__back">Retour</button>
-        <span class="topbar__title">Shank Tracer</span>
+        <span class="topbar__right">
+          <span class="topbar__title" data-status>Shank Tracer</span>
+        </span>
       </header>
       <section class="scan">
         <div class="scan__disc" aria-hidden="true"><i></i></div>
@@ -56,6 +67,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
   let adjust = noAdjust();
   let club: Club = 'auto';
   const style: TracerStyle = { ...DEFAULT_STYLE };
+  const status = $(el, '[data-status]');
   let abort = new AbortController();
   let disposed = false;
   let frameTime = 0;
@@ -123,6 +135,9 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
     });
   };
 
+  // Lets automated checks find the handles the way a finger would.
+  (window as unknown as { __handles?: unknown }).__handles = () => (editing ? handles() : null);
+
   // The overlay is redrawn for each video frame actually presented, at that frame's own timestamp:
   // the tip of the tracer sits on the ball, and moves at the ball's speed.
   const rvfc = (video as unknown as { requestVideoFrameCallback?: RVFC }).requestVideoFrameCallback?.bind(video);
@@ -174,6 +189,62 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
     return overlay;
   };
 
+  // ───────── Saving ─────────
+
+  // Every edit is kept on the device as soon as it exists, and again after each change.
+  let editId: string | null = saved?.id ?? null;
+  let saveTimer = 0;
+  let saving: Promise<void> = Promise.resolve();
+  let still: { key: number; canvas: HTMLCanvasElement; t: number } | null = null;
+  const setStatus = (text: string) => (status.textContent = actions.nav && text === 'Enregistré' ? `${actions.nav.index + 1} / ${actions.nav.count}` : text);
+
+  /** A still of the end of the flight with the line on it, for the gallery. */
+  const poster = async (): Promise<Blob | null> => {
+    const a = analysis;
+    const p = path;
+    if (!src || !a || !p) return null;
+    try {
+      const key = Math.max(p.t0, Math.min(p.tEnd + 0.05, src.duration - 0.1));
+      if (!still || Math.abs(still.key - key) > 0.04) {
+        const s = await src.still(key, 720);
+        if (!s) return null;
+        still = { key, ...s };
+      }
+      const c = Object.assign(document.createElement('canvas'), { width: still.canvas.width, height: still.canvas.height });
+      const g = c.getContext('2d') as CanvasRenderingContext2D;
+      g.drawImage(still.canvas, 0, 0);
+      drawTracer(g, p, a.shake, a.width, a.height, still.t, 0, 0, c.width, c.height, style);
+      return await new Promise<Blob | null>((res) => c.toBlob(res, 'image/jpeg', 0.82));
+    } catch {
+      return null;
+    }
+  };
+
+  const saveNow = () => {
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    const a = analysis;
+    const p = path;
+    if (!a || !p) return;
+    const data: EditData = { analysis: a, adjust: { time: adjust.time, nudge: adjust.nudge.map((d) => ({ ...d })) }, style: { ...style }, club };
+    const stats = { apex: p.stats.apex, flightTime: p.stats.flightTime };
+    saving = saving
+      .then(async () => {
+        const thumb = await poster();
+        if (editId) await updateEdit(editId, data, { ...stats, thumb });
+        else editId = await createEdit(clip, data, { ...stats, thumb });
+        if (!disposed) setStatus('Enregistré');
+      })
+      .catch((err) => {
+        if (disposed) return;
+        setStatus((err as { name?: string } | null)?.name === 'QuotaExceededError' ? 'Stockage plein' : 'Non enregistré');
+      });
+  };
+  const queueSave = () => {
+    clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(saveNow, 700);
+  };
+
   // ───────── Analysis ─────────
 
   const scan = $(el, '.scan');
@@ -206,15 +277,28 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
         src = await VideoFileSource.open(clip);
         layout();
       }
+      if (saved && !manual && !analysis) {
+        // Reopened from the library: the analysis and the corrections come back as they were left.
+        const d = saved.data;
+        analysis = d.analysis;
+        club = d.club;
+        Object.assign(style, d.style);
+        adjust = { ...noAdjust(), ...d.adjust, nudge: noAdjust().nudge.map((z, k) => ({ ...z, ...d.adjust.nudge[k] })) };
+        path = buildPath(analysis.track, analysis.width, analysis.height, adjust, clipEnd() - 0.1);
+        scan.hidden = true;
+        setStatus('Enregistré');
+        showResult();
+        return;
+      }
       const result = await analyze(src, { onProgress: setStage, signal, manualBall: manual, club });
       if (disposed || signal.aborted) return;
       analysis = result;
       (window as unknown as { __analysis?: Analysis }).__analysis = result;
-      (window as unknown as { __handles?: unknown }).__handles = () => (editing ? handles() : null);
       adjust = noAdjust();
       path = buildPath(result.track, result.width, result.height, adjust, clipEnd() - 0.1);
       scan.hidden = true;
       showResult();
+      saveNow();
     } catch (err) {
       if (disposed || signal.aborted) return;
       scan.hidden = true;
@@ -238,6 +322,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
     path = buildPath(analysis.track, analysis.width, analysis.height, adjust, clipEnd() - 0.1);
     draw();
     fillStats();
+    queueSave();
   };
 
   let fillStats = () => {};
@@ -471,6 +556,7 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
           style.zebra = !!c.zebra;
           row.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('is-on', s === b));
           draw();
+          queueSave();
         });
         row.append(b);
       }
@@ -717,11 +803,22 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
   };
 
   $(el, '.topbar__back').addEventListener('click', actions.onBack);
+  if (actions.nav && actions.nav.count > 1) {
+    const { nav } = actions;
+    const prev = html<HTMLButtonElement>(`<button class="topbar__step" aria-label="Tracé précédent">‹</button>`);
+    const next = html<HTMLButtonElement>(`<button class="topbar__step" aria-label="Tracé suivant">›</button>`);
+    prev.addEventListener('click', nav.onPrev);
+    next.addEventListener('click', nav.onNext);
+    status.before(prev);
+    status.after(next);
+  }
   void run();
 
   return {
     el,
     destroy: () => {
+      // A change still waiting to be written is written now.
+      if (saveTimer) saveNow();
       disposed = true;
       abort.abort();
       cancelAnimationFrame(raf);
@@ -731,7 +828,9 @@ export function sessionView(clip: Blob, actions: SessionActions): View {
       video.removeAttribute('src');
       video.load();
       URL.revokeObjectURL(url);
-      src?.dispose();
+      // The decoder is released once the last save, which may still need a frame, is through.
+      const used = src;
+      void saving.finally(() => used?.dispose());
     },
   };
 }

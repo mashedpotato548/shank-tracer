@@ -46,6 +46,15 @@ arrivée). Les faire glisser remet la ligne en place, le départ reste sur la ba
 l'atterrissage, **Horizon** et **Club** relancent le calcul, **Réinitialiser** annule les corrections. L'export reprend le
 tracé corrigé. **Balle** permet de désigner la balle à la main si elle n'a pas été trouvée.
 
+## Mes tracés
+
+Chaque vidéo analysée est enregistrée automatiquement sur l'iPhone, avec sa vidéo, ses corrections et sa couleur. L'accueil
+affiche alors **Mes tracés** : une galerie, du plus récent au plus ancien. Toucher un tracé le rouvre sans nouvelle analyse ;
+les flèches ‹ › en haut de l'écran passent au tracé voisin. Toute modification est réenregistrée toute seule.
+
+Les tracés vivent dans le stockage de l'application sur le téléphone : rien n'est envoyé ailleurs, et supprimer l'icône de
+l'écran d'accueil les efface. Pour garder une vidéo, l'exporter dans Photos.
+
 ## Caméra
 
 « Filmer » demande l'accès à la caméra et au micro : répondre « Autoriser ». iOS peut reposer la question à chaque

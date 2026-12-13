@@ -1,9 +1,11 @@
+import { listEdits } from '../store/library';
 import { $, html, type View } from './dom';
 import { HUES, PAPER, WALL, cellsSvg, markSvg, ringsSvg, wavesPath } from './opart';
 
 export interface HomeActions {
   onFile: (file: Blob) => void;
   onCapture: () => void;
+  onLibrary: () => void;
 }
 
 export function homeView(actions: HomeActions): View {
@@ -28,6 +30,7 @@ export function homeView(actions: HomeActions): View {
           <span class="tile__hint label">Photothèque · Fichiers</span>
         </button>
       </nav>
+      <button class="cta shelf" data-act="library" hidden><span>Mes tracés</span><b data-count></b><i>→</i></button>
       <footer class="home__foot">
         <span class="label">Derrière le joueur</span>
         <span class="label">Téléphone immobile</span>
@@ -47,6 +50,17 @@ export function homeView(actions: HomeActions): View {
   };
   waves.setAttribute('d', wavesPath(400, 300, 0.6));
   if (!still) raf = requestAnimationFrame(frame);
+  // The shelf of saved edits takes the place of the footer once there is something on it.
+  const shelf = $<HTMLButtonElement>(el, '[data-act="library"]');
+  shelf.addEventListener('click', actions.onLibrary);
+  listEdits()
+    .then((edits) => {
+      if (!edits.length) return;
+      $(shelf, '[data-count]').textContent = String(edits.length).padStart(2, '0');
+      shelf.hidden = false;
+      $(el, '.home__foot').hidden = true;
+    })
+    .catch(() => {});
   const input = $<HTMLInputElement>(el, 'input');
   $(el, '[data-act="import"]').addEventListener('click', () => input.click());
   $(el, '[data-act="capture"]').addEventListener('click', actions.onCapture);
