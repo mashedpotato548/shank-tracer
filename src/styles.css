@@ -1118,6 +1118,21 @@ input[type='range']::-moz-range-thumb {
   letter-spacing: 0.1em;
 }
 
+.notice {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  top: calc(var(--safe-t) + 56px);
+  z-index: 5;
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 6px solid var(--red);
+  background: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--white);
+}
+
 /* ───────── Trim ───────── */
 
 .trim .stage video {
@@ -1323,6 +1338,11 @@ input[type='range']::-moz-range-thumb {
 
 /* ───────── Result details ───────── */
 
+.pickframe {
+  position: absolute;
+  pointer-events: none;
+}
+
 .loupe {
   position: absolute;
   z-index: 5;
@@ -1393,4 +1413,105 @@ input[type='range']::-moz-range-thumb {
 
 [hidden] {
   display: none !important;
+}
+
+/* ───────── Drawing the line by hand ───────── */
+
+.sheet.is-away {
+  display: none;
+}
+
+.draw {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  padding: 14px 14px calc(var(--safe-b) + 10px);
+  background: var(--ink);
+  animation: rise 0.3s var(--ease) both;
+}
+
+.draw::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 6px;
+  background: var(--zebra);
+}
+
+.draw__hint {
+  margin: 0;
+  min-height: 2.5em;
+  display: flex;
+  align-items: center;
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.draw .scrub {
+  height: 32px;
+}
+
+.draw__row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.stepper {
+  display: grid;
+  grid-template-columns: auto 34px 1fr 34px;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+}
+
+.stepper .label {
+  padding-right: 4px;
+}
+
+.stepper button {
+  height: 32px;
+  border: 2px solid var(--white);
+  font-weight: 900;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.stepper output {
+  text-align: center;
+  font-weight: 800;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.draw__acts {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.draw__acts button {
+  height: 40px;
+  padding: 0 2px;
+  border: 2px solid var(--white);
+  font-weight: 800;
+  font-size: 9px;
+  line-height: 1.15;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.draw__acts button:disabled {
+  opacity: 0.35;
+}
+
+.draw__acts button.is-primary {
+  background: var(--blue);
+  border-color: var(--blue);
 }

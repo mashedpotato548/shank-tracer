@@ -2,18 +2,27 @@
 import { findTransients } from './audio';
 import { estimateHorizon, sceneGeometry } from './camera';
 import {
+  CHANNELS,
   MotionDetector,
-  ballAtPoint,
+  SwingMap,
+  ballAtTap,
   ballSignal,
-  findAddressBall,
+  channelPlane,
+  discLevel,
+  findAddressBalls,
+  findDeparture,
   findImpactIndex,
   findSwingPeak,
+  invert,
   medianPlane,
   motionEnergy,
   whiteness,
+  zonePrior,
   type AddressBall,
+  type Channel,
   type FrameCandidates,
   type Plane,
+  type Zone,
 } from './detect';
 import { IDENTITY, Stabilizer, simApply, type Sim } from './stabilize';
 import { buildPath, type TracePath } from './tracer';
@@ -33,6 +42,8 @@ export interface FrameSource {
   width: number;
   height: number;
   duration: number;
+  /** First instant of the clip, when it is only part of a file. */
+  start?: number;
   /** Decodes frames in [start, end], scaled so that the long side is at most `maxLongSide`. */
   frames(start: number, end: number, maxLongSide: number): AsyncGenerator<Frame, void, unknown>;
   /** Mono audio of the clip, when it has a sound track. */
@@ -56,6 +67,7 @@ export function windowed(src: FrameSource, range: ClipRange): FrameSource {
     width: src.width,
     height: src.height,
     duration: Math.min(src.duration, end),
+    start: Math.max(0, start),
     async *frames(a: number, b: number, maxLongSide: number) {
       const from = Math.max(a, start);
       const to = Math.min(b, end);
@@ -166,52 +178,133 @@ export async function analyze(src: FrameSource, opts: AnalyzeOptions = {}): Prom
     if (opts.signal?.aborted) throw new AnalysisError('aborted', 'Analyse interrompue');
   };
 
-  if (opts.manualBall) return attempt(src, opts, { t: opts.manualBall.t }, size, progress, check, await soundAnchors(src));
+  const sounds = await soundAnchors(src);
+  if (opts.manualBall) return attempt(src, opts, { t: opts.manualBall.t }, size, progress, check, sounds);
 
   progress('swing', 0);
-  const anchors: Anchor[] = (await soundAnchors(src)).map((t) => ({ t, sound: t }));
-  if (!anchors.length) {
-    // No usable sound: locate the swing from coarse motion.
-    const times: number[] = [];
-    const energy: number[] = [];
-    let prev: Plane | null = null;
-    let spare: Plane | undefined;
-    let n = 0;
-    for await (const f of src.frames(0, src.duration, 160)) {
-      const cur = whiteness(f.rgba, f.w, f.h, spare);
-      if (prev) {
-        times.push(f.t);
-        energy.push(motionEnergy(cur, prev));
-        spare = prev;
-      }
-      prev = cur;
-      if (++n % 30 === 0) {
-        progress('swing', Math.min(1, f.t / Math.max(0.1, src.duration)));
-        check();
-        await tick();
-      }
-    }
-    if (times.length < 5) throw new AnalysisError('no-impact', 'Vidéo trop courte');
-    anchors.push({ t: findSwingPeak(times, energy) });
-  }
-  progress('swing', 1);
   let lastError: unknown = null;
-  for (const a of anchors) {
+  // The strike is usually the loudest click of the clip; on a busy range it may be the second or the third.
+  for (const t of sounds) {
     try {
-      return await attempt(src, opts, a, size, progress, check, []);
+      return await attempt(src, opts, { t, sound: t }, size, progress, check, sounds);
     } catch (e) {
       if (e instanceof AnalysisError && e.code === 'aborted') throw e;
+      opts.debug?.('fail', { t, why: (e as Error).message });
       lastError = e;
     }
   }
+  // No sound, or none of the clicks was the strike: find the swing by what moves in the picture.
+  const seen = await motionAnchor(src, progress, check);
+  progress('swing', 1);
+  if (seen !== null) {
+    try {
+      return await attempt(src, opts, { t: seen }, size, progress, check, sounds);
+    } catch (e) {
+      if (e instanceof AnalysisError && e.code === 'aborted') throw e;
+      lastError ??= e;
+    }
+  }
   throw lastError ?? new AnalysisError('no-impact', 'Impact introuvable');
+}
+
+/** Instant of the swing, from coarse motion over the whole clip. */
+async function motionAnchor(src: FrameSource, progress: (stage: Stage, fraction: number) => void, check: () => void): Promise<number | null> {
+  const times: number[] = [];
+  const energy: number[] = [];
+  let prev: Plane | null = null;
+  let spare: Plane | undefined;
+  let n = 0;
+  for await (const f of src.frames(0, src.duration, 160)) {
+    const cur = whiteness(f.rgba, f.w, f.h, spare);
+    if (prev) {
+      times.push(f.t);
+      energy.push(motionEnergy(cur, prev));
+      spare = prev;
+    }
+    prev = cur;
+    if (++n % 30 === 0) {
+      progress('swing', Math.min(1, f.t / Math.max(0.1, src.duration)));
+      check();
+      await tick();
+    }
+  }
+  return times.length < 5 ? null : findSwingPeak(times, energy);
+}
+
+type Looks = Record<Channel, Plane>;
+
+/** The three readings of a frame, each brought back to scene coordinates. */
+function looks(f: Frame, white: Plane, sim: Sim, horizon: number | null): Looks {
+  return {
+    white: aligned(white, sim, horizon),
+    warm: aligned(channelPlane(f.rgba, f.w, f.h, 'warm'), sim, horizon),
+    luma: aligned(channelPlane(f.rgba, f.w, f.h, 'luma'), sim, horizon),
+  };
+}
+
+/**
+ * Every spot that could be the ball at address: something small and round that was there before
+ * the swing and is not after it, whether it shows white, yellow, or dark against the light.
+ */
+function addressCandidates(before: Looks[], after: Looks[], strike: { pre: Looks; post: Looks } | null, scale: number, zone: Zone | null): AddressBall[] {
+  const all: AddressBall[] = [];
+  const ways: [Channel, 1 | -1][] = [
+    ['white', 1],
+    // A yellow ball on pale, dry ground is the least white thing around.
+    ['white', -1],
+    ['warm', 1],
+    ['luma', 1],
+    ['luma', -1],
+  ];
+  const medians = {} as Record<Channel, { b: Plane; a: Plane }>;
+  for (const channel of CHANNELS) medians[channel] = { b: medianPlane(before.map((l) => l[channel])), a: medianPlane(after.map((l) => l[channel])) };
+  for (const [channel, sign] of ways) {
+    const view = (p: Plane) => (sign > 0 ? p : invert(p));
+    const pair = strike ? { pre: view(strike.pre[channel]), post: view(strike.post[channel]) } : undefined;
+    for (const c of findAddressBalls(view(medians[channel].b), view(medians[channel].a), scale, pair, 4)) {
+      const ball: AddressBall = sign > 0 ? { ...c, channel, sign } : { ...c, level: 255 - c.level, background: 255 - c.background, channel, sign };
+      // A white ball reads best in the white plane, where grass and sky are both dark: on a tie, prefer it.
+      ball.score = (c.score ?? 0) * (zone ? zonePrior(zone, c.x, c.y) : 1) * (channel !== 'white' ? 0.8 : sign > 0 ? 1 : 0.6);
+      all.push(ball);
+    }
+  }
+  all.sort((p, q) => (q.score ?? 0) - (p.score ?? 0));
+  const kept: AddressBall[] = [];
+  for (const c of all) {
+    if (kept.some((k) => Math.hypot(k.x - c.x, k.y - c.y) < 0.75 * Math.max(k.diameter, c.diameter) + 2)) continue;
+    kept.push(c);
+    if (kept.length >= 6) break;
+  }
+  return kept;
+}
+
+/**
+ * How cleanly a spot empties at the strike: 0 when it does not. A ball lies perfectly still, then
+ * is gone from one frame to the next and never comes back; a shoe, a glove or a patch of light
+ * that the player uncovers does none of that.
+ */
+function leaves(signal: number[], times: number[], c: AddressBall, near: number | null, within: number): { q: number; t: number } {
+  const i = findImpactIndex(signal, c);
+  if (i < 1) return { q: 0, t: -1 };
+  if (near !== null && Math.abs(times[i] - near) > within) return { q: 0, t: times[i] };
+  const span = c.level - c.background;
+  const head = signal.slice(Math.max(0, i - 10), i);
+  const tail = signal.slice(i + 1, i + 14);
+  if (!tail.length) return { q: 0, t: times[i] };
+  const mean = (v: number[]) => v.reduce((p, q) => p + q, 0) / v.length;
+  const mb = mean(head);
+  const ma = mean(tail);
+  const sd = Math.sqrt(mean(head.map((v) => (v - mb) ** 2)));
+  const step = Math.min(1, Math.max(0, (mb - ma) / span));
+  const calm = Math.exp((-2.5 * sd) / Math.abs(span));
+  return { q: step * step * calm, t: times[i] };
 }
 
 async function soundAnchors(src: FrameSource): Promise<number[]> {
   try {
     const a = src.audio ? await src.audio() : null;
     if (!a || a.samples.length < a.sampleRate * 0.5) return [];
-    return findTransients(a.samples, a.sampleRate).map((x) => x.t);
+    return findTransients(a.samples, a.sampleRate, 4).map((x) => x.t);
   } catch {
     return [];
   }
@@ -229,7 +322,6 @@ async function attempt(
   let ball: AddressBall | null = null;
   let W = 0;
   let H = 0;
-  let confidence = 1;
   let horizon: number | null = null;
   let horizonDone = false;
   let start: number;
@@ -247,8 +339,8 @@ async function attempt(
         H = f.h;
         horizon = estimateHorizon(f.rgba, f.w, f.h);
         horizonDone = true;
-        const plane = whiteness(f.rgba, f.w, f.h);
-        ball = ballAtPoint(plane, opts.manualBall.x * f.w, opts.manualBall.y * f.h, Math.max(W, H) / 1920);
+        const planes = { white: whiteness(f.rgba, f.w, f.h), warm: channelPlane(f.rgba, f.w, f.h, 'warm'), luma: channelPlane(f.rgba, f.w, f.h, 'luma') };
+        ball = ballAtTap(planes, opts.manualBall.x * f.w, opts.manualBall.y * f.h, Math.max(W, H) / 1920);
         start = f.t;
       } else {
         dt = Math.max(1e-3, f.t - firstT);
@@ -257,19 +349,26 @@ async function attempt(
     }
     if (!ball) throw new AnalysisError('no-ball', 'Image introuvable');
   } else {
-    // Ball at address: the white disc present before the swing and gone after it.
+    // Ball at address: the small disc present before the swing and gone right after the strike.
     progress('ball', 0);
     const T = anchor.t;
-    const before: Plane[] = [];
-    const after: Plane[] = [];
-    const want = (t: number, lo: number, hi: number, arr: Plane[]) => t >= lo && t <= hi && arr.length <= Math.min(4, Math.floor(((t - lo) / (hi - lo)) * 5));
-    const lo = Math.max(0, T - 0.95);
+    const lo = Math.max(src.start ?? 0, T - 0.95);
     const hi = Math.min(src.duration, T + 0.95);
+    // Usually the player is compared a third of a second either side of the strike; when the clip
+    // was cut close to the swing, whatever is left is used.
+    const bHi = T - (T - lo > 0.6 ? 0.35 : 0.1);
+    const aLo = T + (hi - T > 0.6 ? 0.35 : 0.14);
+    const before: Looks[] = [];
+    const after: Looks[] = [];
+    const want = (t: number, from: number, to: number, arr: Looks[]) => t >= from && t <= to && arr.length <= Math.min(4, Math.floor(((t - from) / Math.max(1e-3, to - from)) * 5));
     let stab: Stabilizer | null = null;
     const offs: { t: number; sim: Sim }[] = [];
     let spare: Plane | undefined;
-    let pre: Plane | null = null;
-    let post: Plane | null = null;
+    let pre: Looks | null = null;
+    let post: Looks | null = null;
+    let swing: SwingMap | null = null;
+    let swingT = -1;
+    let seenT = -1;
     for await (const f of src.frames(lo, hi, size)) {
       W = f.w;
       H = f.h;
@@ -281,25 +380,70 @@ async function attempt(
       stab ??= new Stabilizer(horizon);
       const o = stab.push(plane);
       offs.push({ t: f.t, sim: o });
-      if (want(f.t, T - 0.95, T - 0.35, before)) before.push(aligned(plane, o, horizon));
-      else if (want(f.t, T + 0.35, T + 0.95, after)) after.push(aligned(plane, o, horizon));
+      if (f.t <= T + 0.4 && f.t - swingT >= 0.045) {
+        swing ??= new SwingMap(f.w, f.h);
+        swing.push(plane);
+        swingT = f.t;
+      }
+      if (want(f.t, lo, bHi, before)) before.push(looks(f, plane, o, horizon));
+      else if (want(f.t, aLo, hi, after)) after.push(looks(f, plane, o, horizon));
       else if (anchor.sound !== undefined) {
         // Keep the frames that straddle the sound of the strike.
-        if (f.t < T - 0.045) pre = aligned(plane, o, horizon);
-        else if (!post && f.t > T + 0.06) post = aligned(plane, o, horizon);
+        // (the last one before it: the gap to the previous frame tells when the next would be too late)
+        if (f.t < T - 0.045 && f.t > bHi && f.t + (f.t - seenT) * 1.01 >= T - 0.045) pre = looks(f, plane, o, horizon);
+        else if (!post && f.t > T + 0.06) post = looks(f, plane, o, horizon);
       }
+      seenT = f.t;
       spare = plane;
-      progress('ball', (f.t - lo) / Math.max(0.1, hi - lo));
+      progress('ball', (0.7 * (f.t - lo)) / Math.max(0.1, hi - lo));
       check();
       await tick();
     }
     if (!before.length || !after.length || offs.length < 3) throw new AnalysisError('no-ball', 'Le swing est trop près du début ou de la fin de la vidéo');
-    const refBefore = medianPlane(before);
-    const refAfter = medianPlane(after);
-    opts.debug?.('refs', { before: refBefore, after: refAfter });
-    ball = findAddressBall(refBefore, refAfter, Math.max(W, H) / 1920, pre && post ? { pre, post } : undefined);
-    if (!ball) throw new AnalysisError('no-ball', 'Balle introuvable');
-    confidence = ball.confidence;
+    const zone = swing?.zone() ?? null;
+    const cands = addressCandidates(before, after, pre && post ? { pre, post } : null, Math.max(W, H) / 1920, zone);
+    opts.debug?.('refs', { before: medianPlane(before.map((l) => l.white)), after: medianPlane(after.map((l) => l.white)) });
+    before.length = 0;
+    after.length = 0;
+    if (!cands.length) throw new AnalysisError('no-ball', 'Balle introuvable');
+    await tick();
+
+    // Which of them really leaves at the strike? Watch each spot through the frames around it.
+    const sigs = cands.map(() => [] as number[]);
+    const times: number[] = [];
+    const spot = { x: 0, y: 0 };
+    let k = 0;
+    const wFrom = Math.max(lo, T - 0.4);
+    const wTo = Math.min(hi, T + (anchor.sound !== undefined ? 0.5 : 0.95));
+    for await (const f of src.frames(wFrom, wTo, size)) {
+      while (k < offs.length - 1 && offs[k].t < f.t - 1e-4) k++;
+      times.push(f.t);
+      cands.forEach((c, i) => {
+        simApply(offs[k].sim, c.x, c.y, spot, horizon === null ? 0 : Math.max(0, c.y - horizon));
+        sigs[i].push(discLevel(f.rgba, f.w, f.h, spot.x, spot.y, Math.max(1.5, c.diameter * 0.35), c.channel ?? 'white'));
+      });
+      progress('ball', 0.7 + (0.3 * (f.t - wFrom)) / Math.max(0.1, wTo - wFrom));
+      check();
+      await tick();
+    }
+    const judged = cands.map((c, i) => {
+      const l = leaves(sigs[i], times, c, anchor.sound ?? null, 0.2);
+      return { c, t: l.t, q: l.q, total: (c.score ?? 0) * l.q };
+    });
+    opts.debug?.('balls', { zone, cands: judged.map((j) => ({ x: Math.round(j.c.x), y: Math.round(j.c.y), d: Number(j.c.diameter.toFixed(1)), ch: j.c.channel, sign: j.c.sign, level: Math.round(j.c.level), bg: Math.round(j.c.background), score: Math.round(j.c.score ?? 0), q: Number(j.q.toFixed(2)), t: Number(j.t.toFixed(3)) })) });
+    judged.sort((p, q) => q.total - p.total);
+    // The ball's own shadow also vanishes at the strike: when a dark spot wins right next to a
+    // bright one that leaves at the same instant, the bright one is the ball.
+    const top = judged[0];
+    if (top.total > 0 && top.c.sign === -1) {
+      const lit = judged.find((j) => j.c.sign !== -1 && j.q > 0.4 && Math.abs(j.t - top.t) < 0.05 && Math.hypot(j.c.x - top.c.x, j.c.y - top.c.y) < 2.2 * Math.max(j.c.diameter, top.c.diameter));
+      if (lit) {
+        judged.splice(judged.indexOf(lit), 1);
+        judged.unshift(lit);
+      }
+    }
+    const good = judged.filter((j) => j.total > 0).slice(0, 3);
+    if (!good.length) throw new AnalysisError('no-ball', 'Balle introuvable');
     const gaps = offs.slice(1).map((o, i) => o.t - offs[i].t).sort((a, b) => a - b);
     dt = Math.max(1e-3, gaps[gaps.length >> 1]);
     // The flight pass restarts shortly before impact; express the ball in that frame's coordinates.
@@ -310,11 +454,39 @@ async function attempt(
       break;
     }
     start = first.t;
-    const moved = { x: 0, y: 0 };
-    simApply(first.sim, ball.x, ball.y, moved, horizon === null ? 0 : Math.max(0, ball.y - horizon));
-    ball = { ...ball, x: moved.x, y: moved.y };
+    // The best spot is followed; should no flight come out of it, the next ones get their chance.
+    let failure: unknown = null;
+    for (let i = 0; i < good.length; i++) {
+      const c = good[i].c;
+      const moved = { x: 0, y: 0 };
+      simApply(first.sim, c.x, c.y, moved, horizon === null ? 0 : Math.max(0, c.y - horizon));
+      const confidence = good[i].total / (good[i].total + (good[i + 1]?.total ?? 0) + 1e-6);
+      try {
+        return await flight(src, opts, anchor, size, progress, check, sounds, { ball: { ...c, x: moved.x, y: moved.y }, W, H, confidence, horizon, start, dt, leftAt: good[i].t });
+      } catch (e) {
+        if (e instanceof AnalysisError && e.code === 'aborted') throw e;
+        failure ??= e;
+        opts.debug?.('fail', { ball: [Math.round(c.x), Math.round(c.y), c.channel, c.sign], why: (e as Error).message });
+      }
+    }
+    throw failure;
   }
+  if (!ball) throw new AnalysisError('no-ball', 'Image introuvable');
+  return flight(src, opts, anchor, size, progress, check, sounds, { ball, W, H, confidence: 1, horizon, start, dt });
+}
 
+/** From a ball at address to its flight: the instant it leaves, what moves afterwards, and the fitted trajectory. */
+async function flight(
+  src: FrameSource,
+  opts: AnalyzeOptions,
+  anchor: Anchor,
+  size: number,
+  progress: (stage: Stage, fraction: number) => void,
+  check: () => void,
+  sounds: number[],
+  at: { ball: AddressBall; W: number; H: number; confidence: number; horizon: number | null; start: number; dt: number; leftAt?: number },
+): Promise<Analysis> {
+  const { ball, W, H, confidence, horizon, start, dt } = at;
   // Impact instant and in-flight candidates, in the coordinates of the first frame of this pass.
   progress('flight', 0);
   const end = Math.min(src.duration, start + (opts.manualBall ? 16 : 9.5));
@@ -338,11 +510,13 @@ async function attempt(
   let count = 0;
   let goneSince = -1;
   const mid = ball.background + (ball.level - ball.background) * 0.5;
+  const dir = ball.level >= ball.background ? 1 : -1;
+  const channel: Channel = ball.channel ?? 'white';
   const probe = { ...ball };
   for await (const f of src.frames(start, end, size)) {
     if (f.t <= lastT) continue;
     lastT = f.t;
-    const plane = whiteness(f.rgba, f.w, f.h, detector.recycled.pop());
+    const plane = channelPlane(f.rgba, f.w, f.h, channel, detector.recycled.pop());
     const o = stab.push(plane);
     shakeT.push(f.t);
     sims.push(o);
@@ -351,7 +525,7 @@ async function attempt(
     signal.push(sig);
     frames.push(...detector.push(plane, f.t, o));
     // With a manual pick the clip may run long before the swing: stop 8 s after the ball leaves.
-    if (sig < mid) {
+    if (dir * (sig - mid) < 0) {
       if (goneSince < 0) goneSince = f.t;
     } else goneSince = -1;
     if (goneSince >= 0 && f.t - goneSince > 8) break;
@@ -362,7 +536,14 @@ async function attempt(
     }
   }
   frames.push(...detector.flush());
-  const impactIndex = findImpactIndex(signal, ball);
+  // The instant the ball left is already known when it was found by watching it leave; with a ball
+  // pointed at by hand, it is the first time the spot empties for good.
+  let impactIndex = -1;
+  if (at.leftAt !== undefined) impactIndex = shakeT.findIndex((t) => t >= (at.leftAt as number) - dt * 0.5);
+  else {
+    impactIndex = findDeparture(signal, ball, Math.max(3, Math.round(0.15 / dt)), Math.max(5, Math.round(0.4 / dt)));
+    if (impactIndex < 0) impactIndex = findImpactIndex(signal, ball);
+  }
   opts.debug?.('impact', { ball, start, dt, impactIndex, signal: signal.slice(0, 30).map((v, i) => [Number(shakeT[i].toFixed(3)), Math.round(v)]), shake: sims.slice(0, 60).map((m) => [Number((m.m[2] / m.m[8]).toFixed(1)), Number((m.m[5] / m.m[8]).toFixed(1)), Number(((Math.atan2(m.m[3], m.m[0]) * 180) / Math.PI).toFixed(2)), Number((m.px * 300).toFixed(1)), Number((m.py * 300).toFixed(1))]) });
   if (impactIndex < 1 || impactIndex >= frames.length - 3) throw new AnalysisError('no-impact', 'Impact introuvable');
   const tImp = frames[impactIndex].t;

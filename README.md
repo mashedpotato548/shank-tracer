@@ -6,7 +6,7 @@ Trace le vol de la balle de golf sur une vidéo de swing, directement sur l'iPho
 - Le tracé avance **à la vitesse réelle de la balle**, image par image, et se pose **au niveau du sol**.
   Si la vidéo s'arrête avant la chute, le tracé s'arrête en l'air : aucun atterrissage n'est inventé.
 - Export en MP4 avec le tracé incrusté, puis « Enregistrer la vidéo » dans Photos.
-- La version installée se lit sur l'accueil (« v1.5 »). L'application se met à jour seule quand on revient sur l'accueil.
+- La version installée se lit sur l'accueil (« v1.6 »). L'application se met à jour seule quand on revient sur l'accueil.
 - Tout se passe sur le téléphone : aucune vidéo n'est envoyée sur un serveur. Gratuit, sans compte.
 
 ## Installer sur l'iPhone (sans Mac)
@@ -26,18 +26,21 @@ L'icône Shank Tracer apparaît alors comme une application, en plein écran, ut
 - Téléphone tenu fermement ou posé. Suivre la balle après la frappe est possible : le mouvement de caméra est compensé.
 - Garder le son : le « clic » de l'impact sert à dater la frappe.
 - Importer l'original de la photothèque plutôt qu'une copie passée par une messagerie : la compression efface la balle au loin.
-- Balle blanche. Sur un ciel blanc ou gris clair elle disparaît vite, la suite du vol est alors calculée.
+- La balle peut être blanche, jaune, ou sombre à contre-jour. Sur un ciel de la même teinte qu'elle, elle disparaît vite :
+  la suite du vol est alors calculée.
 
 ## Comment ça marche
 
-1. **Balle à l'adresse** : ce qui est blanc et rond avant la frappe et n'y est plus après. Sa taille donne la distance à la caméra.
+1. **Balle à l'adresse** : ce qui est petit et rond aux pieds du joueur avant la frappe et n'y est plus après. L'image est
+   lue de trois façons (blanc, jaune, clair/sombre) pour une balle blanche, colorée ou à contre-jour ; plusieurs endroits
+   sont retenus, et celui qui se vide d'une image à la suivante, à l'instant de la frappe, est la balle.
 2. **Impact** : l'instant où la balle quitte sa place, affiné par le son.
 3. **Suivi** : chaque image est comparée à ses voisines après compensation du mouvement de caméra ; les points qui bougent
    comme une balle sont reliés entre eux.
 4. **Modèle de vol** : vitesse, angle, direction, effet et inclinaison de l'axe sont ajustés pour que la trajectoire physique
    (traînée + portance de l'effet) passe par tous les points vus. La partie non vue du vol est la suite de cette trajectoire.
 
-Les deux chiffres affichés (hauteur, temps de vol) sont des estimations : comptez environ ±15 %, davantage quand la balle
+Aucune distance n'est affichée. Le temps de vol est une estimation : comptez environ ±15 %, davantage quand la balle
 n'est visible que quelques dixièmes de seconde.
 
 ## Raccourcir la vidéo
@@ -48,10 +51,17 @@ n'est pas réencodé. « Tout » revient à la vidéo entière. Quand une analys
 
 ## Corriger le tracé
 
-Si le tracé ne suit pas le vol réel, ouvrir **Ajuster** : trois points apparaissent sur la ligne (mi-montée, sommet,
-arrivée). Les faire glisser remet la ligne en place, le départ reste sur la balle. **Durée** avance ou retarde
-l'atterrissage, **Horizon** et **Club** relancent le calcul, **Réinitialiser** annule les corrections. L'export reprend le
-tracé corrigé. **Balle** permet de désigner la balle à la main si elle n'a pas été trouvée.
+Si le tracé ne suit pas le vol réel, ouvrir **Ajuster**. La vidéo reste entièrement visible au-dessus d'une barre fine
+et la ligne passe par des points :
+
+- **toucher la vidéo** ajoute un point à cet endroit de la ligne ; **faire glisser** un point le déplace ; **Retirer le
+  point** enlève celui qui vient d'être touché ;
+- **Tout redessiner** efface la ligne et guide en quatre touches : la balle avant la frappe, ses premiers mètres, le point
+  le plus haut, l'arrivée (ou le dernier endroit où la balle se voit). D'autres points peuvent suivre ;
+- la réglette avance dans la vidéo : un anneau montre où la ligne place la balle à cet instant, pour la comparer à la vraie ;
+- **Départ** décale l'instant de la frappe, **Durée** allonge ou raccourcit le vol ; **Tracé auto** revient au calcul.
+
+L'export reprend le tracé corrigé. **Balle** permet de désigner la balle à la main si elle n'a pas été trouvée.
 
 ## Mes tracés
 

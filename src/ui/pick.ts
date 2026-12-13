@@ -1,3 +1,5 @@
+import { hush } from './media';
+
 /**
  * Asks the phone for a video. Each request uses a fresh input that really is in the page (not
  * `display: none`), listens to both events a browser may send, and looks again when the picker
@@ -40,5 +42,7 @@ export function pickVideo(onFile: (file: File) => void, onEmpty?: () => void): v
   input.addEventListener('input', take);
   window.addEventListener('focus', later);
   document.addEventListener('visibilitychange', later);
+  // Nothing of ours plays while the phone's picker is open.
+  hush();
   input.click();
 }

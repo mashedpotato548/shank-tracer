@@ -5,6 +5,7 @@ import type { View } from './ui/dom';
 import { listEdits, loadEdit } from './store/library';
 import { homeView } from './ui/home';
 import { libraryView } from './ui/library';
+import { guardMedia } from './ui/media';
 import type { ClipRange } from './core/analyze';
 import { sessionView } from './ui/session';
 import { trimView } from './ui/trim';
@@ -98,6 +99,7 @@ home();
 // Lets automated checks hand a clip to the app the way the file picker would.
 (window as unknown as { __openClip?: (b: Blob) => void }).__openClip = (b) => session(b);
 
+guardMedia();
 void checkUpdate();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && void checkUpdate());
 window.addEventListener('pageshow', () => void checkUpdate());

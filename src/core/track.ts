@@ -224,13 +224,15 @@ function sigmaOf(c: Candidate): number {
  * the divot that leaves the ground with it.
  */
 function plausible(c: Candidate, ball: AddressBall): boolean {
+  // A ball seen in silhouette is dark wherever it flies: the rule only holds for a bright one.
+  if (ball.sign === -1) return true;
   return c.sign > 0 || c.level + c.peak >= 0.8 * ball.level;
 }
 
 /** Early in the flight the ball is still large and should stand out about as much as it did on its lie. */
 function brightness(c: Candidate, ball: AddressBall): number {
   if (c.sign < 0) return 1;
-  const expected = 0.3 * Math.max(20, ball.level - ball.background);
+  const expected = 0.3 * Math.max(20, Math.abs(ball.level - ball.background));
   return Math.min(1, Math.max(0.15, c.peak / expected));
 }
 

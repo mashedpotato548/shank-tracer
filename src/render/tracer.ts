@@ -57,6 +57,20 @@ export function projector(shake: Shake, aw: number, ah: number, t: number, dx: n
   };
 }
 
+/** Where the ball should be on the line at the instant shown: a ring to compare with the real one. */
+export function drawMarker(ctx: CanvasRenderingContext2D, p: { x: number; y: number }, color: string): void {
+  ctx.save();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = '#0B0B0B';
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 11, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  ctx.restore();
+}
+
 /** Handles by which the line is dragged: small targets, the one in hand filled with colour. */
 export function drawHandles(ctx: CanvasRenderingContext2D, points: ({ x: number; y: number } | null)[], active: number, color: string): void {
   ctx.save();
@@ -96,10 +110,12 @@ export function drawTracer(
   dw: number,
   dh: number,
   style: TracerStyle = DEFAULT_STYLE,
+  /** Draw the whole line whatever the instant (while it is being corrected). */
+  whole = false,
 ): void {
-  if (t < path.t0) return;
+  if (t < path.t0 && !whole) return;
   const n = path.xs.length;
-  const f = Math.min(n - 1, (t - path.t0) / path.step);
+  const f = whole ? n - 1 : Math.min(n - 1, (t - path.t0) / path.step);
   const last = Math.floor(f);
   const frac = f - last;
   // Camera motion of this frame relative to the scene the path lives in.

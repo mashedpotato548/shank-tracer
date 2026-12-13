@@ -1,6 +1,7 @@
 /** Before the analysis: keeping only the part of the clip that holds the swing and the flight. */
 import type { ClipRange } from '../core/analyze';
 import { $, fr, html, type View } from './dom';
+import { adopt, release } from './media';
 
 export interface TrimActions {
   /** `null` when the whole clip is kept. */
@@ -42,7 +43,7 @@ export function trimView(clip: Blob, actions: TrimActions): View {
         <button class="cta" data-act="go"><span>Analyser</span><i>→</i></button>
       </section>
     </main>`);
-  const video = $<HTMLVideoElement>(el, 'video');
+  const video = adopt($<HTMLVideoElement>(el, 'video'));
   const cut = $(el, '.cut');
   const keep = $<HTMLElement>(el, '.cut__keep');
   const head = $<HTMLElement>(el, '.cut__head');
@@ -51,6 +52,20 @@ export function trimView(clip: Blob, actions: TrimActions): View {
   const playBtn = $(el, '[data-act="play"]');
   const url = URL.createObjectURL(clip);
   video.src = url;
+  // An iPhone paints nothing for a video that has never played: start it without sound and stop
+  // it at once, unless the player has pressed play in the meantime.
+  let asked = false;
+  video.muted = true;
+  video
+    .play()
+    .then(() => {
+      if (asked) return;
+      video.pause();
+      video.muted = false;
+    })
+    .catch(() => {
+      if (!asked) video.muted = false;
+    });
 
   let total = 0;
   let start = 0;
@@ -130,6 +145,8 @@ export function trimView(clip: Blob, actions: TrimActions): View {
       return;
     }
     if (video.currentTime < start - 0.05 || video.currentTime >= end - 0.1) video.currentTime = start;
+    asked = true;
+    video.muted = false;
     void video.play().catch(() => {});
   };
   playBtn.addEventListener('click', toggle);
@@ -180,9 +197,7 @@ export function trimView(clip: Blob, actions: TrimActions): View {
     if (closed) return;
     closed = true;
     cancelAnimationFrame(raf);
-    video.pause();
-    video.removeAttribute('src');
-    video.load();
+    release(video);
     URL.revokeObjectURL(url);
   };
   $(el, '[data-act="go"]').addEventListener('click', () => {

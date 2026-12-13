@@ -9,7 +9,7 @@ export interface LibraryActions {
 
 const day = (ms: number): string => {
   const d = new Date(ms);
-  return `${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} · ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+  return `${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} · ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`.replace('.', '');
 };
 
 export function libraryView(actions: LibraryActions): View {
@@ -50,8 +50,8 @@ export function libraryView(actions: LibraryActions): View {
             <span class="card__num pennant">${String(edits.length - i).padStart(2, '0')}</span>
           </button>
           <div class="card__meta">
-            <b>${fr(e.apex)} m · ${fr(e.flightTime, 1)} s</b>
-            <span class="label">${day(e.created)}</span>
+            <b>${day(e.created)}</b>
+            <span class="label">${fr(e.flightTime, 1)} s de vol</span>
           </div>
           <button class="card__del">Supprimer</button>
         </article>`);

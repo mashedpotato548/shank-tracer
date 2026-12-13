@@ -35,21 +35,189 @@ export interface FrameCandidates {
   clutter: number;
 }
 
-/** min(R,G,B) followed by a 3×3 box blur, which triples the signal-to-noise for a ≥2 px ball. */
-export function whiteness(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number, out?: Plane, tmp?: Uint8Array): Plane {
+/**
+ * The ways a frame is read as a single plane. A golf ball is not always white on screen: in
+ * evening light or as a coloured ball it is yellow, and against the light it is a dark dot.
+ *  - `white`: min(R, G, B). A white ball scores high; grass, foliage and blue sky score low.
+ *  - `warm`:  min(R, G). Yellow counts as bright too (its blue is low, its red and green are not).
+ *  - `luma`:  plain brightness, the one in which a ball in silhouette stands out from lit turf.
+ */
+export type Channel = 'white' | 'warm' | 'luma';
+export const CHANNELS: Channel[] = ['white', 'warm', 'luma'];
+
+/** One channel of a frame, followed by a 3×3 box blur, which triples the signal-to-noise for a ≥2 px ball. */
+export function channelPlane(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number, channel: Channel, out?: Plane, tmp?: Uint8Array): Plane {
   const n = w * h;
   const raw = tmp && tmp.length >= n ? tmp : new Uint8Array(n);
-  for (let i = 0, j = 0; i < n; i++, j += 4) {
-    const r = rgba[j];
-    const g = rgba[j + 1];
-    const b = rgba[j + 2];
-    raw[i] = r < g ? (r < b ? r : b) : g < b ? g : b;
+  if (channel === 'white') {
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      const r = rgba[j];
+      const g = rgba[j + 1];
+      const b = rgba[j + 2];
+      raw[i] = r < g ? (r < b ? r : b) : g < b ? g : b;
+    }
+  } else if (channel === 'warm') {
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      const r = rgba[j];
+      const g = rgba[j + 1];
+      raw[i] = r < g ? r : g;
+    }
+  } else {
+    for (let i = 0, j = 0; i < n; i++, j += 4) raw[i] = (rgba[j] + 2 * rgba[j + 1] + rgba[j + 2]) >> 2;
   }
   const dst = out && out.data.length === n ? out : { w, h, data: new Uint8Array(n) };
   dst.w = w;
   dst.h = h;
   boxBlur3(raw, dst.data, w, h);
   return dst;
+}
+
+export function whiteness(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number, out?: Plane, tmp?: Uint8Array): Plane {
+  return channelPlane(rgba, w, h, 'white', out, tmp);
+}
+
+/** Mean of one channel over a small disc of a frame: how a spot of the picture reads at one instant. */
+export function discLevel(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number, cx: number, cy: number, r: number, channel: Channel): number {
+  const x0 = Math.max(0, Math.floor(cx - r));
+  const x1 = Math.min(w - 1, Math.ceil(cx + r));
+  const y0 = Math.max(0, Math.floor(cy - r));
+  const y1 = Math.min(h - 1, Math.ceil(cy + r));
+  let sum = 0;
+  let count = 0;
+  for (let y = y0; y <= y1; y++)
+    for (let x = x0; x <= x1; x++) {
+      if ((x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
+      const j = (y * w + x) * 4;
+      const R = rgba[j];
+      const G = rgba[j + 1];
+      const B = rgba[j + 2];
+      sum += channel === 'white' ? Math.min(R, G, B) : channel === 'warm' ? Math.min(R, G) : (R + 2 * G + B) >> 2;
+      count++;
+    }
+  return count ? sum / count : 0;
+}
+
+/** The negative of a plane: what is dark becomes bright, so that one search serves both. */
+export function invert(p: Plane): Plane {
+  const data = new Uint8Array(p.data.length);
+  for (let i = 0; i < data.length; i++) data[i] = 255 - p.data[i];
+  return { w: p.w, h: p.h, data };
+}
+
+export interface Zone {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/**
+ * Where the golfer swings. The picture is cut into coarse cells and the cells that keep changing
+ * during the swing are gathered: the largest such patch is the player, from the head down to the
+ * legs. The ball is never anywhere else than at their feet, in front of the club.
+ */
+export class SwingMap {
+  private cell: number;
+  private cw: number;
+  private ch: number;
+  private prev: Float32Array | null = null;
+  private cur: Float32Array;
+  private hits: Uint16Array;
+  private pairs = 0;
+
+  constructor(
+    private w: number,
+    h: number,
+  ) {
+    this.cell = Math.max(4, Math.round(Math.max(w, h) / 120));
+    this.cw = Math.floor(w / this.cell);
+    this.ch = Math.floor(h / this.cell);
+    this.cur = new Float32Array(this.cw * this.ch);
+    this.hits = new Uint16Array(this.cw * this.ch);
+  }
+
+  /** One frame of the swing; call it about twenty times a second. */
+  push(plane: Plane): void {
+    const { cell, cw, ch, w } = this;
+    const cur = this.cur;
+    const step = cell >= 8 ? 2 : 1;
+    for (let cy = 0; cy < ch; cy++)
+      for (let cx = 0; cx < cw; cx++) {
+        let sum = 0;
+        let n = 0;
+        for (let y = cy * cell; y < (cy + 1) * cell; y += step) {
+          const row = y * w;
+          for (let x = cx * cell; x < (cx + 1) * cell; x += step) {
+            sum += plane.data[row + x];
+            n++;
+          }
+        }
+        cur[cy * cw + cx] = sum / n;
+      }
+    if (this.prev) {
+      for (let i = 0; i < cur.length; i++) if (Math.abs(cur[i] - this.prev[i]) > 7) this.hits[i]++;
+      this.pairs++;
+    }
+    const spare = this.prev ?? new Float32Array(cur.length);
+    this.prev = cur;
+    this.cur = spare;
+  }
+
+  /** Bounding box of the player in plane pixels, or null when no single moving figure stands out. */
+  zone(): Zone | null {
+    const { cw, ch, cell, hits } = this;
+    if (this.pairs < 5) return null;
+    const need = Math.max(3, Math.round(this.pairs * 0.12));
+    const label = new Int32Array(cw * ch);
+    const stack: number[] = [];
+    let best: (Zone & { count: number }) | null = null;
+    let active = 0;
+    for (let i = 0; i < hits.length; i++) if (hits[i] >= need) active++;
+    // A camera that pans makes everything move: no figure to speak of.
+    if (active > 0.45 * hits.length) return null;
+    for (let i = 0; i < hits.length; i++) {
+      if (hits[i] < need || label[i]) continue;
+      const z = { x0: cw, y0: ch, x1: 0, y1: 0, count: 0 };
+      label[i] = 1;
+      stack.push(i);
+      while (stack.length) {
+        const k = stack.pop() as number;
+        const y = (k / cw) | 0;
+        const x = k - y * cw;
+        z.count++;
+        if (x < z.x0) z.x0 = x;
+        if (x > z.x1) z.x1 = x;
+        if (y < z.y0) z.y0 = y;
+        if (y > z.y1) z.y1 = y;
+        for (let yy = Math.max(0, y - 1); yy <= Math.min(ch - 1, y + 1); yy++)
+          for (let xx = Math.max(0, x - 1); xx <= Math.min(cw - 1, x + 1); xx++) {
+            const q = yy * cw + xx;
+            if (hits[q] >= need && !label[q]) {
+              label[q] = 1;
+              stack.push(q);
+            }
+          }
+      }
+      if (!best || z.count > best.count) best = z;
+    }
+    if (!best || best.count < 6 || best.y1 - best.y0 < 3) return null;
+    return { x0: best.x0 * cell, y0: best.y0 * cell, x1: (best.x1 + 1) * cell, y1: (best.y1 + 1) * cell };
+  }
+}
+
+/**
+ * How well a spot fits "at the player's feet, in front of the club" (1 = it does). The moving
+ * figure often stops at the knees, since the feet stay planted, and the ball lies a little
+ * closer to the camera or to one side of the feet: hence a generous band around the bottom of
+ * the figure, and nothing above the waist or far from the player.
+ */
+export function zonePrior(z: Zone, x: number, y: number): number {
+  const zh = z.y1 - z.y0;
+  const side = Math.max(0.5 * zh, 0.5 * (z.x1 - z.x0));
+  const dx = Math.max(0, z.x0 - side - x, x - (z.x1 + side));
+  const dy = Math.max(0, z.y1 - 0.4 * zh - y, y - (z.y1 + 0.8 * zh));
+  const d = Math.hypot(dx, dy) / Math.max(1, 0.25 * zh);
+  return 0.2 + 0.8 * Math.exp(-d * d);
 }
 
 const rowBuf: { a: Uint16Array | null } = { a: null };
@@ -106,6 +274,12 @@ export interface AddressBall {
   background: number;
   /** 0..1, how clearly this blob beats the runner-up. */
   confidence: number;
+  /** The reading of the picture in which the ball was found (white when absent). */
+  channel?: Channel;
+  /** +1 when the ball is brighter than the ground it lies on in that reading, -1 when darker. */
+  sign?: 1 | -1;
+  /** How good a ball this spot makes, for ranking several of them. */
+  score?: number;
 }
 
 interface Blob {
@@ -268,6 +442,11 @@ export function findAddressBall(
   strike?: { pre: Plane; post: Plane },
   log?: (o: unknown) => void,
 ): AddressBall | null {
+  return findAddressBalls(before, after, scale, strike, 1, log)[0] ?? null;
+}
+
+/** The best few such discs, best first: the caller checks which one really leaves at the strike. */
+export function findAddressBalls(before: Plane, after: Plane, scale = 1, strike?: { pre: Plane; post: Plane }, keep = 4, log?: (o: unknown) => void): AddressBall[] {
   const { w, h } = before;
   const n = w * h;
   // Typical level of change across the picture (hand-held shake, compression): the noise floor.
@@ -360,12 +539,11 @@ export function findAddressBall(
     log?.({ x: Math.round(b.x), y: Math.round(b.y), area: b.area, contrast, roundness, isolation, sudden, score });
     found.push({ b, score, id: id + 1 });
   });
-  if (!found.length) return null;
   found.sort((a, b) => b.score - a.score);
-  const best = found[0].b;
-  const second = found.length > 1 ? found[1].score : 0;
-  const confidence = found[0].score / (found[0].score + second + 1e-6);
-  return refineBall(before, after, owner, found[0].id, best, confidence);
+  return found.slice(0, keep).map((f, k) => {
+    const next = found[k + 1]?.score ?? 0;
+    return { ...refineBall(before, after, owner, f.id, f.b, f.score / (f.score + next + 1e-6)), score: f.score };
+  });
 }
 
 function refineBall(before: Plane, after: Plane, owner: Int32Array, id: number, b: Blob, confidence: number): AddressBall {
@@ -422,6 +600,36 @@ function refineBall(before: Plane, after: Plane, owner: Int32Array, id: number, 
   const byArea = 2 * Math.sqrt(area / Math.PI);
   const diameter = Math.max(byArea, Math.min(feret, byArea * 1.8));
   return { x: cx, y: cy, diameter, level: lvl / area, background: bg / area, confidence };
+}
+
+/**
+ * Describes a ball the user pointed at, whatever it looks like: each reading of the picture is
+ * tried, with the ball brighter and darker than the ground, and the one in which the spot under
+ * the finger stands out most is kept.
+ */
+export function ballAtTap(planes: Record<Channel, Plane>, px: number, py: number, scale = 1): AddressBall {
+  let best: AddressBall | null = null;
+  let bestScore = -1;
+  for (const channel of CHANNELS) {
+    const plane = planes[channel];
+    for (const sign of [1, -1] as const) {
+      let view = plane;
+      if (sign < 0) {
+        const data = new Uint8Array(plane.data.length);
+        for (let i = 0; i < data.length; i++) data[i] = 255 - plane.data[i];
+        view = { w: plane.w, h: plane.h, data };
+      }
+      const b = ballAtPoint(view, px, py, scale);
+      if (b.confidence <= 0) continue;
+      // The usual case, a ball brighter than the turf in the white reading, wins a near tie.
+      const score = (b.level - b.background) * (channel === 'white' ? 1.15 : 1) * (sign > 0 ? 1 : 0.85) * (b.diameter > 70 * scale ? 0.3 : 1);
+      if (score > bestScore) {
+        bestScore = score;
+        best = sign > 0 ? { ...b, channel, sign } : { ...b, level: 255 - b.level, background: 255 - b.background, channel, sign };
+      }
+    }
+  }
+  return best ?? { ...ballAtPoint(planes.white, px, py, scale), channel: 'white', sign: 1 };
 }
 
 /** Describes a ball the user pointed at: snaps to the nearest bright disc around the tap. */
@@ -525,7 +733,8 @@ export function ballSignal(frame: Plane, ball: AddressBall): number {
 export function findImpactIndex(signal: number[], ball: AddressBall): number {
   const mid = ball.background + (ball.level - ball.background) * 0.5;
   const n = signal.length;
-  const present = signal.map((s) => s > mid);
+  const dir = ball.level >= ball.background ? 1 : -1;
+  const present = signal.map((s) => dir * (s - mid) > 0);
   // The ball never comes back: impact is right after the last frame of a sustained presence.
   let last = -1;
   for (let i = 0; i < n; i++) {
@@ -545,6 +754,27 @@ export function findImpactIndex(signal: number[], ball: AddressBall): number {
   for (let i = last + 1; i < n; i++) if (present[i]) back++;
   if (back > Math.max(1, (n - last - 1) * 0.1)) return -1;
   return last + 1;
+}
+
+/**
+ * Index of the first frame from which the spot stays empty, after having held the ball for a
+ * while: `held` frames mostly with the ball, then `gone` frames mostly without. Unlike
+ * findImpactIndex it does not mind what crosses the spot later on (a shadow, the club, a foot),
+ * which matters for a dark ball, that many things resemble. Returns -1 when there is no such instant.
+ */
+export function findDeparture(signal: number[], ball: AddressBall, held: number, gone: number): number {
+  const mid = ball.background + (ball.level - ball.background) * 0.5;
+  const dir = ball.level >= ball.background ? 1 : -1;
+  const n = signal.length;
+  const acc = new Int32Array(n + 1);
+  for (let i = 0; i < n; i++) acc[i + 1] = acc[i] + (dir * (signal[i] - mid) > 0 ? 1 : 0);
+  for (let i = held; i + gone <= n; i++) {
+    if (dir * (signal[i] - mid) > 0 || dir * (signal[i - 1] - mid) <= 0) continue;
+    const before = acc[i] - acc[i - held];
+    const after = acc[i + gone] - acc[i];
+    if (before >= 0.8 * held && after <= 0.12 * gone) return i;
+  }
+  return -1;
 }
 
 export interface MotionOptions {
