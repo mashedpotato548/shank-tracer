@@ -15,13 +15,20 @@ export interface Adjust {
   manual?: Manual;
 }
 
+/** A place where the ball was pointed, with the instant of the video at which it was there (s). */
+export interface TimedPoint extends Point {
+  t: number;
+}
+
 export interface Manual {
-  /** Points the line goes through, in analysis pixels of the scene: the ball before the strike first, then along the flight. */
-  pts: Point[];
-  /** Seconds between the strike and the last point. */
-  time: number;
-  /** Correction of the instant of the strike, in seconds. */
-  shift: number;
+  /**
+   * Where the player pointed the ball, in analysis pixels of the scene, each with its instant:
+   * the ball at rest at the instant of the strike first, then along the flight.
+   */
+  pts: TimedPoint[];
+  /** Lines drawn before the points carried their instant: seconds from the strike to the last point, and correction of the strike. */
+  time?: number;
+  shift?: number;
 }
 
 export const NO_ADJUST: Adjust = { time: 1, nudge: [] };
@@ -136,70 +143,140 @@ function spline(pts: Point[], per = 40): { x: number[]; y: number[]; len: number
 }
 
 /**
- * The line drawn by hand, sampled in time. Its shape is the player's; its pace is borrowed from the
- * computed flight (fast off the club, slow near the top), stretched so that the top of the drawn
- * line is reached when the computed ball is at its highest.
+ * A line drawn before its points carried an instant gets them now: spread from the strike to the
+ * end in proportion to the way covered. Points in the order of time, no two at the same instant.
  */
-function byHand(man: Manual, xs: Float32Array, ys: Float32Array, rows: Float32Array, end: number, apex: number, step: number): { xs: Float32Array; ys: Float32Array; rows: Float32Array; knots: number[]; apexIndex: number } {
-  const curve = spline(man.pts);
-  const total = Math.max(1e-6, curve.len[curve.len.length - 1]);
-  // Share of the computed line covered at each of its samples.
-  const G = new Float64Array(end + 1);
-  for (let i = 1; i <= end; i++) G[i] = G[i - 1] + (Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]) || 0);
-  const whole = Math.max(1e-6, G[end]);
-  let top = 0;
-  for (let i = 1; i < curve.y.length; i++) if (curve.y[i] < curve.y[top]) top = i;
-  const mine = curve.len[top] / total;
-  const theirs = G[Math.min(end, apex)] / whole;
-  const inside = (v: number) => v > 0.05 && v < 0.97;
-  const a = inside(mine) && inside(theirs) && apex < end - 2 ? Math.min(2.5, Math.max(0.4, (mine * (1 - theirs)) / (theirs * (1 - mine)))) : 1;
-  const N = Math.max(8, Math.min(240 * 40, Math.round(man.time / step) + 1));
-  const ox = new Float32Array(N);
-  const oy = new Float32Array(N);
-  const orows = new Float32Array(N);
-  const knots: number[] = [];
-  let seg = 0;
-  let apexIndex = 0;
-  for (let i = 0; i < N; i++) {
-    const u = (i / (N - 1)) * end;
-    const k = Math.min(end - 1, Math.floor(u));
-    const f = (G[k] + (G[k + 1] - G[k]) * (u - k)) / whole;
-    const fc = ((a * f) / (a * f + (1 - f))) * total;
-    while (seg < curve.len.length - 2 && curve.len[seg + 1] < fc) seg++;
-    const w = Math.min(1, Math.max(0, (fc - curve.len[seg]) / Math.max(1e-9, curve.len[seg + 1] - curve.len[seg])));
-    ox[i] = curve.x[seg] + (curve.x[seg + 1] - curve.x[seg]) * w;
-    oy[i] = curve.y[seg] + (curve.y[seg + 1] - curve.y[seg]) * w;
-    orows[i] = rows[Math.round(u)];
-    if (oy[i] < oy[apexIndex]) apexIndex = i;
-    while (knots.length < curve.mark.length && curve.len[curve.mark[knots.length]] <= fc + 1e-6) knots.push(i);
+export function timedManual(man: Manual, t0: number): Manual {
+  let pts = man.pts.map((q) => ({ ...q }));
+  if (pts.some((q) => !Number.isFinite(q.t))) {
+    const start = t0 + (man.shift ?? 0);
+    const along = [0];
+    for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+    const whole = Math.max(1e-6, along[along.length - 1]);
+    pts = pts.map((q, i) => ({ ...q, t: start + (man.time ?? 3) * (along[i] / whole) }));
   }
-  while (knots.length < curve.mark.length) knots.push(N - 1);
-  return { xs: ox, ys: oy, rows: orows, knots, apexIndex };
+  pts.sort((p, q) => p.t - q.t);
+  for (let i = 1; i < pts.length; i++) if (pts[i].t < pts[i - 1].t + 0.004) pts[i].t = pts[i - 1].t + 0.004;
+  return { pts };
 }
 
 /**
- * Points from which to start drawing by hand: the ball, its first metres, the way up, the top and
- * the landing (or the last thing the clip shows), plus whatever it takes for the curve through
- * them to lie on the computed line.
+ * Way covered as a function of time, through the pointed instants: the pace changes smoothly from
+ * one point to the next and the line never goes back on itself (monotone cubic).
+ *
+ * Seen from behind, a ball flying away covers the picture as t / (t + tau): half of its way in
+ * the first tenth of a second, then slower and slower. The curve is drawn against that clock, so
+ * that between two points a second apart the line still leaves as fast as the ball does.
+ */
+function pacer(times: number[], s: number[], tau: number): (at: number) => number {
+  const warp = (at: number) => {
+    const d = Math.max(0, at - times[0]);
+    return d / (d + tau);
+  };
+  const t = times.map(warp);
+  const n = t.length;
+  const h: number[] = [];
+  const d: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    h.push(Math.max(1e-7, t[i + 1] - t[i]));
+    d.push((s[i + 1] - s[i]) / h[i]);
+  }
+  const m = new Array<number>(n).fill(d[0] ?? 0);
+  if (n > 2) {
+    for (let i = 1; i < n - 1; i++) {
+      if (d[i - 1] * d[i] <= 0) m[i] = 0;
+      else {
+        const w1 = 2 * h[i] + h[i - 1];
+        const w2 = h[i] + 2 * h[i - 1];
+        m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+      }
+    }
+    const edge = (h0: number, h1: number, d0: number, d1: number): number => {
+      const v = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+      if (v * d0 <= 0) return 0;
+      return d0 * d1 <= 0 && Math.abs(v) > 3 * Math.abs(d0) ? 3 * d0 : v;
+    };
+    // Off the club the law of perspective is all there is to go by: the line leaves exactly as it says.
+    m[0] = d[0];
+    m[n - 1] = edge(h[n - 2], h[n - 3], d[n - 2], d[n - 3]);
+  }
+  let k = 0;
+  return (instant: number): number => {
+    const at = warp(instant);
+    if (at <= t[0]) return s[0];
+    if (at >= t[n - 1]) return s[n - 1];
+    if (at < t[k]) k = 0;
+    while (k < n - 2 && at > t[k + 1]) k++;
+    const u = (at - t[k]) / h[k];
+    const u2 = u * u;
+    const u3 = u2 * u;
+    return (2 * u3 - 3 * u2 + 1) * s[k] + (u3 - 2 * u2 + u) * h[k] * m[k] + (-2 * u3 + 3 * u2) * s[k + 1] + (u3 - u2) * h[k] * m[k + 1];
+  };
+}
+
+/**
+ * The line pointed by hand, sampled in time. Its shape is a smooth curve through the points; the
+ * head is on each point at the instant it was pointed for, and in between its speed changes
+ * evenly: the flight lasts from the first instant to the last.
+ */
+function byHand(man: Manual, rows: Float32Array, end: number, step: number, tau: number): { xs: Float32Array; ys: Float32Array; rows: Float32Array; knots: number[]; apexIndex: number; t0: number } {
+  const pts = man.pts;
+  const curve = spline(pts);
+  const times = pts.map((q) => q.t);
+  const pace = pacer(
+    times,
+    curve.mark.map((k) => curve.len[k]),
+    tau,
+  );
+  const t0 = times[0];
+  const N = Math.max(2, Math.min(240 * 60, Math.round((times[times.length - 1] - t0) / step) + 1));
+  const ox = new Float32Array(N);
+  const oy = new Float32Array(N);
+  const orows = new Float32Array(N);
+  let seg = 0;
+  let apexIndex = 0;
+  for (let i = 0; i < N; i++) {
+    const fc = pace(t0 + i * step);
+    while (seg < curve.len.length - 2 && curve.len[seg + 1] < fc) seg++;
+    while (seg > 0 && curve.len[seg] > fc) seg--;
+    const w = Math.min(1, Math.max(0, (fc - curve.len[seg]) / Math.max(1e-9, curve.len[seg + 1] - curve.len[seg])));
+    ox[i] = curve.x[seg] + (curve.x[seg + 1] - curve.x[seg]) * w;
+    oy[i] = curve.y[seg] + (curve.y[seg + 1] - curve.y[seg]) * w;
+    orows[i] = rows[Math.round((i / (N - 1)) * end)];
+    if (oy[i] < oy[apexIndex]) apexIndex = i;
+  }
+  const knots = times.map((t) => Math.min(N - 1, Math.max(0, Math.round((t - t0) / step))));
+  return { xs: ox, ys: oy, rows: orows, knots, apexIndex, t0 };
+}
+
+/**
+ * Points from which to start pointing by hand, taken from the computed line: the ball at the
+ * strike, its first metres, then second after second, the top and the landing (or the last thing
+ * the clip shows), plus whatever it takes for the curve through them to lie on the computed line.
  */
 export function seedManual(path: TracePath, width: number, height: number): Manual {
   const last = path.knots[path.knots.length - 1];
   const X = (i: number) => path.xs[i] * width;
   const Y = (i: number) => path.ys[i] * height;
-  let run = 0;
-  const upTo: number[] = [0];
-  for (let i = 1; i <= last; i++) upTo.push((run += Math.hypot(X(i) - X(i - 1), Y(i) - Y(i - 1)) || 0));
-  const firstKnot = Math.min(path.knots[0], last);
-  let early = 1;
-  while (early < firstKnot - 1 && upTo[early] < 0.35 * upTo[firstKnot]) early++;
-  const picks = new Set([0, early, ...path.knots.filter((k) => k <= last), last]);
+  const ok = (i: number) => Number.isFinite(X(i)) && Number.isFinite(Y(i));
+  const at = (sec: number) => Math.round(sec / path.step);
+  // Points too close together are fiddly under a finger.
+  const gap = 0.045 * Math.max(width, height);
+  const apart = (i: number, k: number) => Math.hypot(X(i) - X(k), Y(i) - Y(k));
+  // The first metres, then second after second: each point is found again by its instant, so
+  // they may sit close together where the ball, far away, hardly moves any more.
+  const picks = [0, last];
+  const far = (i: number) => picks.every((k) => Math.abs(i - k) * path.step >= 0.2);
+  for (const sec of [0.25, 0.5]) if (at(sec) < last && ok(at(sec)) && far(at(sec))) picks.push(at(sec));
+  for (let sec = 1; at(sec) < last; sec++) if (ok(at(sec)) && Math.abs(last - at(sec)) * path.step >= 0.4) picks.push(at(sec));
   for (let round = 0; round < 2; round++) {
-    const idx = [...picks].filter((i) => Number.isFinite(X(i))).sort((p, q) => p - q);
+    const idx = picks.filter(ok).sort((p, q) => p - q);
+    if (idx.length < 2) break;
     const curve = spline(idx.map((i) => ({ x: X(i), y: Y(i) })));
     let worst = 0;
     let where = -1;
     for (let i = 2; i < last; i += 3) {
-      if (!Number.isFinite(X(i))) continue;
+      if (!ok(i)) continue;
       let d = Infinity;
       for (let k = 0; k < curve.x.length; k++) d = Math.min(d, (curve.x[k] - X(i)) ** 2 + (curve.y[k] - Y(i)) ** 2);
       if (d > worst) {
@@ -208,13 +285,11 @@ export function seedManual(path: TracePath, width: number, height: number): Manu
       }
     }
     if (where < 0 || Math.sqrt(worst) < 0.004 * Math.max(width, height)) break;
-    // Points too close together are fiddly under a finger: leave it at that.
-    const gap = 0.045 * Math.max(width, height);
-    if (idx.some((i) => Math.hypot(X(i) - X(where), Y(i) - Y(where)) < gap)) break;
-    picks.add(where);
+    if (idx.some((i) => apart(i, where) < gap)) break;
+    picks.push(where);
   }
-  const idx = [...picks].filter((i) => Number.isFinite(X(i))).sort((p, q) => p - q);
-  return { pts: idx.map((i) => ({ x: X(i), y: Y(i) })), time: last * path.step, shift: 0 };
+  const idx = picks.filter(ok).sort((p, q) => p - q);
+  return { pts: idx.map((i) => ({ x: X(i), y: Y(i), t: path.t0 + i * path.step })) };
 }
 
 /**
@@ -347,17 +422,32 @@ export function buildPath(track: TrackResult, width: number, height: number, adj
   // Height shown follows the line when its top is dragged up or down.
   const rise = ys[0] - (ys[apexIndex] - (nudge[1]?.y ?? 0));
   const lift = knots[1] === apexIndex && rise > 1 ? Math.min(3, Math.max(0.3, (ys[0] - ys[apexIndex]) / rise)) : 1;
-  const man = adjust.manual;
-  if (man && man.pts.length >= 2) {
-    const drawn = byHand(man, xs, ys, rows, last, apexIndex, step);
+  const man = adjust.manual && adjust.manual.pts.length >= 2 ? timedManual(adjust.manual, track.t0) : null;
+  if (man) {
+    // The pace of the line: the time the ball takes to double its distance from the camera, read
+    // off the computed flight (how much of its first second is covered in the first tenth), and
+    // kept within what a golf shot filmed from behind can give.
+    let tau = 0.1;
+    const i1 = Math.round(0.1 / step);
+    const i2 = Math.round(1 / step);
+    if (n > i2) {
+      let l1 = 0;
+      let l2 = 0;
+      for (let i = 1; i <= i2; i++) {
+        l2 += Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]) || 0;
+        if (i === i1) l1 = l2;
+      }
+      const r = l2 > 0 ? l1 / l2 : 0;
+      if (r > 0.12 && r < 0.95) tau = (0.1 * (1 - r)) / (r - 0.1);
+    }
+    const drawn = byHand(man, rows, last, step, Math.min(0.25, Math.max(0.05, tau)));
     for (let i = 0; i < drawn.xs.length; i++) {
       drawn.xs[i] /= width;
       drawn.ys[i] /= height;
     }
-    const t0 = track.t0 + man.shift;
     return {
-      t0,
-      tEnd: t0 + (drawn.xs.length - 1) * step,
+      t0: drawn.t0,
+      tEnd: drawn.t0 + (drawn.xs.length - 1) * step,
       step,
       xs: drawn.xs,
       ys: drawn.ys,

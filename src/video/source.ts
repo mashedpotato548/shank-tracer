@@ -60,6 +60,27 @@ export class VideoFileSource implements FrameSource {
     }
   }
 
+  /**
+   * The frames between two instants, each drawn on the same canvas and handed over without being
+   * read back: what a preview needs to play the clip by itself.
+   */
+  async *shots(start: number, end: number, maxLongSide: number): AsyncGenerator<{ t: number; canvas: HTMLCanvasElement }, void, unknown> {
+    const { w, h } = this.scaled(maxLongSide);
+    const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+    const sink = new VideoSampleSink(this.video);
+    for await (const sample of sink.samples(Math.max(start, this.firstTimestamp), end)) {
+      const t = sample.timestamp;
+      if (t < start - 1e-4) {
+        sample.close();
+        continue;
+      }
+      sample.draw(ctx, 0, 0, w, h);
+      sample.close();
+      yield { t, canvas };
+    }
+  }
+
   /** One frame, the one shown at time `t`, on a canvas of its own. */
   async still(t: number, maxLongSide: number): Promise<{ canvas: HTMLCanvasElement; t: number } | null> {
     const { w, h } = this.scaled(maxLongSide);

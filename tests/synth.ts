@@ -57,14 +57,12 @@ function rng(seed: number): () => number {
 export class SynthClip {
   readonly bg: Uint8Array; // RGB background
   readonly traj: Trajectory;
-  private rand: () => number;
   private horizon: number;
   readonly ballPx: Point = { x: 0, y: 0 };
   readonly ballDiameterPx: number;
 
   constructor(readonly scene: Scene) {
     const { width: w, height: h, camera } = scene;
-    this.rand = rng(scene.seed);
     this.traj = simulate(scene.launch, scene.ball, scene.ball.y, 14, 0.002, scene.aero);
     project(camera, scene.ball, this.ballPx);
     this.ballDiameterPx = (camera.f * BALL_DIAMETER) / (-(scene.ball.y - camera.h) * Math.sin(camera.pitch) + scene.ball.z * Math.cos(camera.pitch));
@@ -250,7 +248,8 @@ export class SynthClip {
     }
     // Sensor noise.
     if (noise > 0) {
-      const r = this.rand;
+      // Each frame has its own noise, whatever the order in which the frames are asked for.
+      const r = rng(this.scene.seed * 7919 + index * 104729 + 1);
       for (let i = 0; i < w * h * 4; i += 4) {
         // Sum of uniforms ≈ gaussian.
         const n = (r() + r() + r() - 1.5) * 2 * noise;

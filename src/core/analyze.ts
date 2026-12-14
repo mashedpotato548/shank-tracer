@@ -1,6 +1,7 @@
 /** End-to-end analysis of a clip: impact (sound or motion) → ball at address → flight → tracer path. */
 import { findTransients } from './audio';
 import { estimateHorizon, sceneGeometry } from './camera';
+import { clubPrior, findClub, type ClubTip } from './club';
 import {
   CHANNELS,
   MotionDetector,
@@ -246,7 +247,7 @@ function looks(f: Frame, white: Plane, sim: Sim, horizon: number | null): Looks 
  * Every spot that could be the ball at address: something small and round that was there before
  * the swing and is not after it, whether it shows white, yellow, or dark against the light.
  */
-function addressCandidates(before: Looks[], after: Looks[], strike: { pre: Looks; post: Looks } | null, scale: number, zone: Zone | null): AddressBall[] {
+function addressCandidates(before: Looks[], after: Looks[], strike: { pre: Looks; post: Looks } | null, scale: number, zone: Zone | null, tips: ClubTip[]): AddressBall[] {
   const all: AddressBall[] = [];
   const ways: [Channel, 1 | -1][] = [
     ['white', 1],
@@ -258,14 +259,39 @@ function addressCandidates(before: Looks[], after: Looks[], strike: { pre: Looks
   ];
   const medians = {} as Record<Channel, { b: Plane; a: Plane }>;
   for (const channel of CHANNELS) medians[channel] = { b: medianPlane(before.map((l) => l[channel])), a: medianPlane(after.map((l) => l[channel])) };
+  const W = medians.white.b.w;
+  const H = medians.white.b.h;
+  const part = (p: Plane, x0: number, y0: number, w: number, h: number, sign: number): Plane => {
+    const data = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data[y * w + x] = sign > 0 ? p.data[(y + y0) * p.w + x + x0] : 255 - p.data[(y + y0) * p.w + x + x0];
+    return { w, h, data };
+  };
   for (const [channel, sign] of ways) {
-    const view = (p: Plane) => (sign > 0 ? p : invert(p));
-    const pair = strike ? { pre: view(strike.pre[channel]), post: view(strike.post[channel]) } : undefined;
-    for (const c of findAddressBalls(view(medians[channel].b), view(medians[channel].a), scale, pair, 4)) {
-      const ball: AddressBall = sign > 0 ? { ...c, channel, sign } : { ...c, level: 255 - c.level, background: 255 - c.background, channel, sign };
-      // A white ball reads best in the white plane, where grass and sky are both dark: on a tie, prefer it.
-      ball.score = (c.score ?? 0) * (zone ? zonePrior(zone, c.x, c.y) : 1) * (channel !== 'white' ? 0.8 : sign > 0 ? 1 : 0.6);
+    // The usual look of a ball: white in the white plane, where grass and sky are both dark.
+    const taste = channel !== 'white' ? 0.8 : sign > 0 ? 1 : 0.6;
+    const add = (c: AddressBall, dx: number, dy: number) => {
+      const ball: AddressBall = { ...c, x: c.x + dx, y: c.y + dy, channel, sign };
+      if (sign < 0) {
+        ball.level = 255 - c.level;
+        ball.background = 255 - c.background;
+      }
+      // In front of the club head, at the player's feet: that is where a ball is.
+      ball.score = (c.score ?? 0) * taste * (zone ? zonePrior(zone, ball.x, ball.y) : 1) * clubPrior(tips, ball.x, ball.y, Math.max(W, H));
       all.push(ball);
+    };
+    const whole = (p: Plane) => (sign > 0 ? p : invert(p));
+    const pair = strike ? { pre: whole(strike.pre[channel]), post: whole(strike.post[channel]) } : undefined;
+    for (const c of findAddressBalls(whole(medians[channel].b), whole(medians[channel].a), scale, pair, 6)) add(c, 0, 0);
+    // A closer look right in front of each club head, where a faint ball is still a ball.
+    for (const tip of tips.slice(0, 2)) {
+      const R = Math.round(0.04 * Math.max(W, H));
+      const x0 = Math.max(0, Math.round(tip.x) - R);
+      const y0 = Math.max(0, Math.round(tip.y) - R);
+      const w = Math.min(W, Math.round(tip.x) + R) - x0;
+      const h = Math.min(H, Math.round(tip.y) + R) - y0;
+      if (w < 16 || h < 16) continue;
+      const near = strike ? { pre: part(strike.pre[channel], x0, y0, w, h, sign), post: part(strike.post[channel], x0, y0, w, h, sign) } : undefined;
+      for (const c of findAddressBalls(part(medians[channel].b, x0, y0, w, h, sign), part(medians[channel].a, x0, y0, w, h, sign), scale, near, 3, undefined, true)) add(c, x0, y0);
     }
   }
   all.sort((p, q) => (q.score ?? 0) - (p.score ?? 0));
@@ -273,7 +299,7 @@ function addressCandidates(before: Looks[], after: Looks[], strike: { pre: Looks
   for (const c of all) {
     if (kept.some((k) => Math.hypot(k.x - c.x, k.y - c.y) < 0.75 * Math.max(k.diameter, c.diameter) + 2)) continue;
     kept.push(c);
-    if (kept.length >= 6) break;
+    if (kept.length >= 8) break;
   }
   return kept;
 }
@@ -297,7 +323,10 @@ function leaves(signal: number[], times: number[], c: AddressBall, near: number 
   const sd = Math.sqrt(mean(head.map((v) => (v - mb) ** 2)));
   const step = Math.min(1, Math.max(0, (mb - ma) / span));
   const calm = Math.exp((-2.5 * sd) / Math.abs(span));
-  return { q: step * step * calm, t: times[i] };
+  // Struck, a ball is there in one frame and gone in the next but one; what is merely covered
+  // by the player, or by a shadow, fades over several.
+  const sharp = Math.min(1, Math.max(0.1, ((signal[i - 1] - signal[Math.min(signal.length - 1, i + 1)]) / span) * 1.4));
+  return { q: step * step * calm * sharp, t: times[i] };
 }
 
 async function soundAnchors(src: FrameSource): Promise<number[]> {
@@ -352,8 +381,15 @@ async function attempt(
     // Ball at address: the small disc present before the swing and gone right after the strike.
     progress('ball', 0);
     const T = anchor.t;
-    const lo = Math.max(src.start ?? 0, T - 0.95);
+    const first0 = src.start ?? 0;
+    const lo = Math.max(first0, T - 0.95);
     const hi = Math.min(src.duration, T + 0.95);
+    // Further back the player stands at address, club head behind the ball: a few frames of it
+    // show where the club is, when the clip goes back that far.
+    const adFrom = Math.max(first0, T - 2.3);
+    const adTo = T - 1.45 - adFrom >= 0.12 ? T - 1.45 : T - 1.25 - adFrom >= 0.12 ? T - 1.25 : -1;
+    const address: Plane[] = [];
+    const held: { white: Plane; luma: Plane }[] = [];
     // Usually the player is compared a third of a second either side of the strike; when the clip
     // was cut close to the swing, whatever is left is used.
     const bHi = T - (T - lo > 0.6 ? 0.35 : 0.1);
@@ -369,17 +405,36 @@ async function attempt(
     let swing: SwingMap | null = null;
     let swingT = -1;
     let seenT = -1;
-    for await (const f of src.frames(lo, hi, size)) {
+    const from = adTo > 0 ? adFrom : lo;
+    for await (const f of src.frames(from, hi, size)) {
       W = f.w;
       H = f.h;
       if (!horizonDone) {
         horizon = estimateHorizon(f.rgba, f.w, f.h);
         horizonDone = true;
       }
+      if (f.t < lo - 1e-6) {
+        // Address: five frames are enough, the rest of that stretch is only passed over.
+        if (f.t <= adTo && held.length <= Math.min(4, Math.floor(((f.t - adFrom) / Math.max(1e-3, adTo - adFrom)) * 5))) {
+          held.push({ white: whiteness(f.rgba, f.w, f.h), luma: channelPlane(f.rgba, f.w, f.h, 'luma') });
+          progress('ball', (0.7 * (f.t - from)) / Math.max(0.1, hi - from));
+          check();
+          await tick();
+        }
+        continue;
+      }
       const plane = whiteness(f.rgba, f.w, f.h, spare);
       stab ??= new Stabilizer(horizon);
       const o = stab.push(plane);
       offs.push({ t: f.t, sim: o });
+      if (held.length) {
+        // The address frames are brought onto this first frame of the swing, nearest in time
+        // first, on their own: the swing itself is then lined up exactly as without them.
+        const line = new Stabilizer(horizon);
+        line.push(plane);
+        for (const a of held.reverse()) address.push(aligned(a.luma, line.push(a.white), horizon));
+        held.length = 0;
+      }
       if (f.t <= T + 0.4 && f.t - swingT >= 0.045) {
         swing ??= new SwingMap(f.w, f.h);
         swing.push(plane);
@@ -395,13 +450,19 @@ async function attempt(
       }
       seenT = f.t;
       spare = plane;
-      progress('ball', (0.7 * (f.t - lo)) / Math.max(0.1, hi - lo));
+      progress('ball', (0.7 * (f.t - from)) / Math.max(0.1, hi - from));
       check();
       await tick();
     }
     if (!before.length || !after.length || offs.length < 3) throw new AnalysisError('no-ball', 'Le swing est trop près du début ou de la fin de la vidéo');
     const zone = swing?.zone() ?? null;
-    const cands = addressCandidates(before, after, pre && post ? { pre, post } : null, Math.max(W, H) / 1920, zone);
+    const scale1 = Math.max(W, H) / 1920;
+    // The club: its shaft is what differs between the address and the backswing.
+    const tips = address.length >= 3 ? findClub(medianPlane(address), medianPlane(before.map((l) => l.luma)), zone, scale1, opts.debug ? (o) => opts.debug?.('club', o) : undefined) : [];
+    address.length = 0;
+    const cands = addressCandidates(before, after, pre && post ? { pre, post } : null, scale1, zone, tips);
+    const gaps = offs.slice(1).map((o, i) => o.t - offs[i].t).sort((a, b) => a - b);
+    dt = Math.max(1e-3, gaps[gaps.length >> 1]);
     opts.debug?.('refs', { before: medianPlane(before.map((l) => l.white)), after: medianPlane(after.map((l) => l.white)) });
     before.length = 0;
     after.length = 0;
@@ -427,25 +488,27 @@ async function attempt(
       await tick();
     }
     const judged = cands.map((c, i) => {
-      const l = leaves(sigs[i], times, c, anchor.sound ?? null, 0.2);
-      return { c, t: l.t, q: l.q, total: (c.score ?? 0) * l.q };
+      // With the click of the strike on the sound track, the ball must leave within a frame or two of it.
+      const l = leaves(sigs[i], times, c, anchor.sound ?? null, Math.max(0.085, 2.6 * dt));
+      return { c, t: l.t, q: l.q, total: (c.score ?? 0) * l.q, club: clubPrior(tips, c.x, c.y, Math.max(W, H)) };
     });
-    opts.debug?.('balls', { zone, cands: judged.map((j) => ({ x: Math.round(j.c.x), y: Math.round(j.c.y), d: Number(j.c.diameter.toFixed(1)), ch: j.c.channel, sign: j.c.sign, level: Math.round(j.c.level), bg: Math.round(j.c.background), score: Math.round(j.c.score ?? 0), q: Number(j.q.toFixed(2)), t: Number(j.t.toFixed(3)) })) });
+    opts.debug?.('balls', { zone, tips: tips.map((t) => ({ x: Math.round(t.x), y: Math.round(t.y), len: Math.round(t.length), sure: t.sure })), cands: judged.map((j) => ({ club: Number(j.club.toFixed(2)), x: Math.round(j.c.x), y: Math.round(j.c.y), d: Number(j.c.diameter.toFixed(1)), ch: j.c.channel, sign: j.c.sign, level: Math.round(j.c.level), bg: Math.round(j.c.background), score: Math.round(j.c.score ?? 0), q: Number(j.q.toFixed(2)), t: Number(j.t.toFixed(3)) })) });
     judged.sort((p, q) => q.total - p.total);
     // The ball's own shadow also vanishes at the strike: when a dark spot wins right next to a
-    // bright one that leaves at the same instant, the bright one is the ball.
+    // bright one that leaves at the same instant and stands out about as much, the bright one is the ball.
     const top = judged[0];
     if (top.total > 0 && top.c.sign === -1) {
-      const lit = judged.find((j) => j.c.sign !== -1 && j.q > 0.4 && Math.abs(j.t - top.t) < 0.05 && Math.hypot(j.c.x - top.c.x, j.c.y - top.c.y) < 2.2 * Math.max(j.c.diameter, top.c.diameter));
+      const lit = judged.find((j) => j.c.sign !== -1 && j.q > 0.4 && j.total >= 0.3 * top.total && Math.abs(j.t - top.t) < 0.05 && Math.hypot(j.c.x - top.c.x, j.c.y - top.c.y) < 2.2 * Math.max(j.c.diameter, top.c.diameter));
       if (lit) {
         judged.splice(judged.indexOf(lit), 1);
         judged.unshift(lit);
       }
     }
-    const good = judged.filter((j) => j.total > 0).slice(0, 3);
+    // With the club in plain sight, nothing away from its head can be the ball: better to ask
+    // the player than to start a line from something else.
+    const sure = tips.some((t) => t.sure);
+    const good = judged.filter((j) => j.total > 0 && (!sure || j.club >= 0.3)).slice(0, 3);
     if (!good.length) throw new AnalysisError('no-ball', 'Balle introuvable');
-    const gaps = offs.slice(1).map((o, i) => o.t - offs[i].t).sort((a, b) => a - b);
-    dt = Math.max(1e-3, gaps[gaps.length >> 1]);
     // The flight pass restarts shortly before impact; express the ball in that frame's coordinates.
     start = Math.max(lo, T - 0.35);
     let first = offs[0];

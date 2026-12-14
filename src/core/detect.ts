@@ -446,7 +446,16 @@ export function findAddressBall(
 }
 
 /** The best few such discs, best first: the caller checks which one really leaves at the strike. */
-export function findAddressBalls(before: Plane, after: Plane, scale = 1, strike?: { pre: Plane; post: Plane }, keep = 4, log?: (o: unknown) => void): AddressBall[] {
+export function findAddressBalls(
+  before: Plane,
+  after: Plane,
+  scale = 1,
+  strike?: { pre: Plane; post: Plane },
+  keep = 4,
+  log?: (o: unknown) => void,
+  /** For a close look at a small part of the picture: fainter discs count, wherever they lie in it. */
+  close = false,
+): AddressBall[] {
   const { w, h } = before;
   const n = w * h;
   // Typical level of change across the picture (hand-held shake, compression): the noise floor.
@@ -477,7 +486,7 @@ export function findAddressBalls(before: Plane, after: Plane, scale = 1, strike?
   const maxArea = Math.PI * maxR * maxR;
   const owner = new Int32Array(n);
   const blobs: Blob[] = [];
-  peakBlobs(diff, w, h, Math.max(22, 2 * floor), maxArea, owner, blobs);
+  peakBlobs(diff, w, h, close ? Math.max(11, 1.5 * floor) : Math.max(22, 2 * floor), maxArea, owner, blobs);
   const found: { b: Blob; score: number; id: number }[] = [];
   const ringHist = new Uint32Array(256);
   blobs.forEach((b, id) => {
@@ -493,7 +502,7 @@ export function findAddressBalls(before: Plane, after: Plane, scale = 1, strike?
     const contrast = b.sum / b.area;
     // The ball sits on the ground: favour the lower part of the frame without excluding the rest.
     const yn = b.y / h;
-    const position = yn > 0.35 ? 1 : 0.35;
+    const position = close || yn > 0.35 ? 1 : 0.35;
     const size = Math.min(1, b.area / (Math.PI * 9 * scale * scale));
     const roundness = Math.max(0.45, Math.min(1, fill) * (1 - 0.6 * Math.min(0.6, Math.abs(Math.log(aspect)))));
     // A ball lies alone on the turf: nothing else changes around it, unlike a glove, a shoe or a

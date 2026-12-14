@@ -1,6 +1,6 @@
 /** One clip, from analysis to the finished tracer: progress, player, adjustments, export. */
 import { AnalysisError, analyze, windowed, type Analysis, type ClipRange, type Stage } from '../core/analyze';
-import { buildPath, headAt, HANDLES, seedManual, type Adjust, type Manual, type TracePath } from '../core/tracer';
+import { buildPath, headAt, HANDLES, seedManual, timedManual, type Adjust, type Manual, type TimedPoint, type TracePath } from '../core/tracer';
 import type { Club } from '../core/track';
 import { DEFAULT_STYLE, TRACER_COLORS, drawHandles, drawMarker, drawTracer, projector, type TracerStyle } from '../render/tracer';
 import { createEdit, updateEdit, type EditData } from '../store/library';
@@ -93,12 +93,13 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
   let abort = new AbortController();
   let disposed = false;
   let frameTime = 0;
-  // Correcting by hand: the points of the line are shown; which one is under the finger, which one
-  // was touched last, and how far a line drawn afresh has got (-1 when not redrawing).
+  // Correcting by hand: the ball is pointed on the frame shown, instant after instant. Which point
+  // is under the finger, which one was touched last, and whether the flight is being pointed
+  // afresh (each point placed then moves the video on by a second).
   let editing = false;
   let grabbed = -1;
   let picked = -1;
-  let drawing = -1;
+  let guiding = false;
   /** Points proposed from the computed line, until the player changes something. */
   let seed: Manual | null = null;
   /** Height of the drawing bar: the video is kept clear of it. */
@@ -153,7 +154,8 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
         drawMarker(ctx, at(head.x * analysis.width, head.y * analysis.height, path.rows[Math.round(head.index)]), style.color);
       }
     }
-    drawHandles(ctx, handles(), grabbed >= 0 ? grabbed : picked, style.color);
+    const now = pointNow();
+    drawHandles(ctx, handles(), grabbed >= 0 ? grabbed : now >= 0 ? now : picked, style.color);
   };
 
   /** How much the ground at a point of the scene shifts with the camera (taken from the nearest point of the line). */
@@ -174,7 +176,31 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
   };
 
   /** The points the line goes through, as drawn by the player or proposed from the computed line. */
-  const points = (): { x: number; y: number }[] => adjust.manual?.pts ?? seed?.pts ?? [];
+  const points = (): TimedPoint[] => adjust.manual?.pts ?? seed?.pts ?? [];
+
+  /** Time from one frame of the video to the next. */
+  let frameGap = 0;
+  const dtf = (): number => {
+    if (frameGap) return frameGap;
+    const t = analysis?.shake.t;
+    if (!t || t.length < 3) return 1 / 30;
+    const gaps: number[] = [];
+    for (let i = 1; i < t.length; i++) if (t[i] > t[i - 1]) gaps.push(t[i] - t[i - 1]);
+    gaps.sort((p, q) => p - q);
+    frameGap = Math.min(0.1, Math.max(1 / 240, gaps[gaps.length >> 1] ?? 1 / 30));
+    return frameGap;
+  };
+  /** The point pointed for the frame shown, if there is one. */
+  const pointNow = (): number => {
+    const d = dtf();
+    return points().findIndex((q) => q.t >= frameTime - 0.25 * d && q.t < frameTime + 0.75 * d);
+  };
+  /** Shows the frame an instant belongs to. */
+  const go = (t: number) => {
+    const to = Math.min(hi() - 0.02, Math.max(lo(), t));
+    frameTime = to;
+    video.currentTime = to;
+  };
 
   /** Where those points sit on screen for the frame shown. */
   const handles = (): { x: number; y: number }[] => {
@@ -212,6 +238,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
 
   // Lets automated checks find the handles the way a finger would.
   (window as unknown as { __handles?: unknown }).__handles = () => (editing ? handles() : null);
+  (window as unknown as { __pointing?: unknown }).__pointing = () => ({ t: frameTime, now: pointNow(), guiding, pts: points(), path, box: { ...box } });
 
   // The overlay is redrawn for each video frame actually presented, at that frame's own timestamp:
   // the tip of the tracer sits on the ball, and moves at the ball's speed.
@@ -242,7 +269,9 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
   if (rvfc) rvfc(onFrame);
   raf = requestAnimationFrame(loop);
   const onSeeked = () => {
-    frameTime = video.currentTime;
+    // The frame's own timestamp, when the player has already given it, is the better of the two.
+    const framed = rvfc && frameTime <= video.currentTime + 1e-3 && video.currentTime - frameTime < dtf();
+    if (!framed) frameTime = video.currentTime;
     draw();
   };
   video.addEventListener('seeked', onSeeked);
@@ -440,6 +469,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
         club = d.club;
         Object.assign(style, d.style);
         adjust = { ...noAdjust(), ...d.adjust, nudge: noAdjust().nudge.map((z, k) => ({ ...z, ...d.adjust.nudge[k] })) };
+        if (adjust.manual) adjust.manual = timedManual(adjust.manual, analysis.track.t0);
         path = buildPath(analysis.track, analysis.width, analysis.height, adjust, clipEnd() - 0.1);
         scan.hidden = true;
         setStatus('Enregistré');
@@ -488,11 +518,16 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
 
   let fillStats = () => {};
 
-  // Drawing by hand. A touch on a point takes hold of it; a touch anywhere else on the picture
-  // puts a new point there, already in hand. The finger moves on screen while the line lives in
+  // Pointing by hand. A touch on the picture says "the ball is here on this frame": the point of
+  // that instant goes there (or is created), already in hand. A touch on another point takes hold
+  // of it; a plain tap on it shows its frame. The finger moves on screen while the line lives in
   // the scene: each position goes back through the camera motion of the frame shown.
   let aim: { x: number; y: number } | null = null;
   let grip = { x: 0, y: 0 };
+  let origin = { x: 0, y: 0 };
+  let travel = 0;
+  let fresh = false;
+  let snap = false;
   let dragFrame = 0;
   let swallowTap = 0;
   let onDrawn = () => {};
@@ -504,10 +539,15 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
   const byHand = (): Manual => {
     if (!adjust.manual) {
       const from = seed ?? seedManual(path as TracePath, (analysis as Analysis).width, (analysis as Analysis).height);
-      adjust = { ...adjust, manual: { pts: from.pts.map((q) => ({ ...q })), time: from.time, shift: from.shift } };
+      adjust = { ...adjust, manual: { pts: from.pts.map((q) => ({ ...q })) } };
       path = buildPath((analysis as Analysis).track, (analysis as Analysis).width, (analysis as Analysis).height, adjust, clipEnd() - 0.1);
     }
     return adjust.manual as Manual;
+  };
+  /** The instant of the strike, for a ball pointed at rest on a frame: between that frame and the next. */
+  const restTime = (ft: number): number => {
+    const auto = (analysis as Analysis).track.t0;
+    return auto > ft && auto < ft + dtf() ? auto : ft + dtf() / 2;
   };
   const follow = () => {
     dragFrame = 0;
@@ -515,56 +555,56 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
     const m = byHand();
     const pts = m.pts.map((q) => ({ ...q }));
     if (!pts[grabbed]) return;
-    pts[grabbed] = sceneAt(aim.x, aim.y);
-    adjust = { ...adjust, manual: { ...m, pts } };
+    // Put back on the ball of the frame shown, a point is of that frame's instant.
+    pts[grabbed] = { ...sceneAt(aim.x, aim.y), t: snap ? frameTime : pts[grabbed].t };
+    adjust = { ...adjust, manual: { pts } };
     rebuild();
   };
-  /** Where along the line a new point belongs: its rank among the points. */
-  const rankFor = (at: { x: number; y: number }, m: Manual): number => {
-    const a = analysis as Analysis;
-    const p = path as TracePath;
-    if (drawing >= 0 || m.pts.length < 2) return m.pts.length;
-    const to = projector(a.shake, a.width, a.height, frameTime, box.x, box.y, box.w, box.h);
-    let best = Infinity;
-    let near = 0;
-    for (let i = 0; i < p.xs.length; i += 2) {
-      const q = to(p.xs[i] * a.width, p.ys[i] * a.height, p.rows[i]);
-      const d = Math.hypot(q.x - at.x, q.y - at.y);
-      if (d < best) {
-        best = d;
-        near = i;
-      }
-    }
-    // Past the end of the line: the flight goes on to there.
-    if (near >= p.xs.length - 3 && best > 26) return m.pts.length;
-    for (let k = 1; k < p.knots.length; k++) if (p.knots[k] > near) return k;
-    return m.pts.length - 1;
-  };
   tap.addEventListener('pointerdown', (e) => {
-    if (picking || !editing || !analysis || !path) return;
+    if (picking || !editing || !analysis || !path || grabbed >= 0) return;
     const at = local(e);
     if (at.x < box.x - 8 || at.x > box.x + box.w + 8 || at.y < box.y - 8 || at.y > box.y + box.h + 8) return;
+    const now = pointNow();
+    // The point of the frame shown is the easiest to catch; while the flight is pointed afresh
+    // the others are left alone, since far away the ball hardly moves from one second to the next.
     let best = -1;
-    let bd = 34;
+    let bd = Infinity;
     const hs = handles();
     hs.forEach((h, k) => {
       const d = Math.hypot(h.x - at.x, h.y - at.y);
-      if (d < bd) {
+      const reach = k === now ? 34 : guiding ? 0 : 26;
+      if (d < reach && d < bd) {
         bd = d;
         best = k;
       }
     });
+    origin = at;
+    travel = 0;
+    fresh = false;
+    snap = false;
     if (best >= 0) {
       grabbed = best;
       grip = { x: at.x - hs[best].x, y: at.y - hs[best].y };
+      snap = best === now && best > 0;
     } else {
       const m = byHand();
-      const rank = rankFor(at, m);
       const pts = m.pts.map((q) => ({ ...q }));
-      pts.splice(rank, 0, sceneAt(at.x, at.y));
-      adjust = { ...adjust, manual: { ...m, pts } };
-      if (drawing >= 0) drawing = pts.length;
-      grabbed = rank;
+      const spot = sceneAt(at.x, at.y);
+      if (now >= 0) {
+        pts[now] = { ...spot, t: now === 0 ? pts[now].t : frameTime };
+        grabbed = now;
+      } else if (!pts.length || frameTime < pts[0].t) {
+        // Before the first point there is only the ball at rest: this is where, and when, it starts.
+        pts[0] = { ...spot, t: restTime(frameTime) };
+        grabbed = 0;
+      } else {
+        let rank = pts.findIndex((q) => q.t > frameTime);
+        if (rank < 0) rank = pts.length;
+        pts.splice(rank, 0, { ...spot, t: frameTime });
+        grabbed = rank;
+      }
+      fresh = true;
+      adjust = { ...adjust, manual: { pts } };
       grip = { x: 0, y: 0 };
       rebuild();
     }
@@ -576,6 +616,9 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
   tap.addEventListener('pointermove', (e) => {
     if (grabbed < 0) return;
     const at = local(e);
+    travel = Math.max(travel, Math.hypot(at.x - origin.x, at.y - origin.y));
+    // A finger never lands quite still: a point already there only moves once it is clearly dragged.
+    if (!fresh && travel < 5) return;
     aim = { x: at.x - grip.x, y: at.y - grip.y };
     if (!dragFrame) dragFrame = requestAnimationFrame(follow);
   });
@@ -585,10 +628,45 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       cancelAnimationFrame(dragFrame);
       follow();
     }
+    let g = grabbed;
     grabbed = -1;
     aim = null;
     // The tap that ends a drag must not start playback.
     swallowTap = performance.now() + 400;
+    const a = analysis as Analysis;
+    const m = adjust.manual;
+    if (fresh && m && m.pts.length > 2) {
+      // Pointed twice at the same place, the ball had not left yet (or has arrived): one point is enough.
+      const tol = 0.006 * Math.max(a.width, a.height);
+      const same = (i: number, k: number) => Math.hypot(m.pts[i].x - m.pts[k].x, m.pts[i].y - m.pts[k].y) < tol;
+      let pts: TimedPoint[] | null = null;
+      if (g === 1 && same(0, 1)) {
+        pts = m.pts.slice(1).map((q) => ({ ...q }));
+        pts[0].t = Math.min(restTime(pts[0].t), pts[1].t - 0.004);
+        g = 0;
+      } else if (g === m.pts.length - 2 && same(g, g + 1)) {
+        pts = m.pts.slice(0, -1).map((q) => ({ ...q }));
+      }
+      if (pts) {
+        adjust = { ...adjust, manual: { pts } };
+        picked = g;
+        rebuild();
+      }
+    }
+    const d = dtf();
+    if (!fresh && travel < 5) {
+      // A plain tap on a point: its frame is shown, where it can be checked against the ball.
+      const q = points()[g];
+      if (q && g !== pointNow()) go(q.t + 0.25 * d);
+    } else if (fresh && guiding) {
+      // Pointing the flight: the first metres, which give the shot its shape, then second after second.
+      const end = hi() - 0.02;
+      const since = frameTime - (points()[0]?.t ?? frameTime);
+      if (frameTime >= end - 1.5 * d) guiding = false;
+      else if (since < 0.2) go((points()[0]?.t ?? frameTime) + 0.25);
+      else if (since < 0.8) go((points()[0]?.t ?? frameTime) + 1);
+      else go(frameTime + 1 + (rvfc ? 0.25 * d : 0));
+    }
     draw();
     onDrawn();
   };
@@ -764,7 +842,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       video.currentTime = end;
     };
 
-    // Drawing the line by hand. The sheet gives way to a thin bar and the picture is kept whole
+    // Pointing the ball by hand. The sheet gives way to a thin bar and the picture is kept whole
     // above it, so that every point of the flight can be touched.
     let syncBar = () => {};
     const openDraw = () => {
@@ -772,19 +850,22 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       video.pause();
       editing = true;
       picked = -1;
-      drawing = -1;
+      guiding = false;
       seed = adjust.manual ? null : seedManual(path, a.width, a.height);
       const bar = html(`
         <section class="draw">
           <p class="draw__hint" data-hint></p>
-          <div class="scrub"><i class="scrub__impact"></i><i class="scrub__fill"></i><i class="scrub__knob"></i></div>
-          <div class="draw__row">
-            <div class="stepper"><span class="label">Départ</span><button data-k="shift" data-d="-1" aria-label="Départ plus tôt">−</button><output data-o="shift"></output><button data-k="shift" data-d="1" aria-label="Départ plus tard">+</button></div>
-            <div class="stepper"><span class="label">Durée</span><button data-k="time" data-d="-1" aria-label="Vol plus court">−</button><output data-o="time"></output><button data-k="time" data-d="1" aria-label="Vol plus long">+</button></div>
+          <div class="scrub"><span data-ticks></span><i class="scrub__fill"></i><i class="scrub__knob"></i></div>
+          <div class="draw__row draw__time">
+            <button data-go="-1" aria-label="Une seconde plus tôt">−1 s</button>
+            <button data-go="-f" aria-label="Image précédente">−1 image</button>
+            <output data-o="now"></output>
+            <button data-go="f" aria-label="Image suivante">+1 image</button>
+            <button data-go="1" aria-label="Une seconde plus tard">+1 s</button>
           </div>
           <div class="draw__row draw__acts">
             <button data-act="del">Retirer le point</button>
-            <button data-act="redo">Tout redessiner</button>
+            <button data-act="redo">Tout repointer</button>
             <button data-act="auto">Tracé auto</button>
             <button data-act="done" class="is-primary">Terminé</button>
           </div>
@@ -797,36 +878,45 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       showEnd();
       const hint = $(bar, '[data-hint]');
       const del = $<HTMLButtonElement>(bar, '[data-act="del"]');
-      const steps = ['Touchez la balle, là où elle est posée avant la frappe', 'Touchez la balle dans ses premiers mètres de vol', 'Touchez le point le plus haut du vol', 'Touchez l’arrivée — ou le dernier endroit où la balle se voit'];
+      const ticks = $(bar, '[data-ticks]');
+      const nowOut = $(bar, '[data-o="now"]');
+      let stamp = '';
+      /** The point the buttons act on: the one of the frame shown, else the one touched last. */
+      const chosen = () => {
+        const now = pointNow();
+        return now >= 0 ? now : picked;
+      };
+      const clock = () => {
+        const pts = points();
+        const now = pointNow();
+        const from = pts.length ? pts[0].t : (path?.t0 ?? 0);
+        const dt = frameTime - from;
+        const text = now === 0 ? 'Frappe' : !pts.length ? 'Frappe ?' : dt < -0.5 * dtf() ? `−${fr(-dt, 2)} s` : `+${fr(Math.max(0, dt), 2)} s`;
+        const key = `${text}|${now}|${pts.length}|${guiding}`;
+        if (key === stamp) return;
+        stamp = key;
+        nowOut.textContent = text;
+        nowOut.classList.toggle('is-set', now >= 0);
+        const n = pts.length;
+        hint.textContent = guiding
+          ? n === 0
+            ? '1 · Affichez la dernière image où la balle est encore posée (± 1 image), puis touchez la balle'
+            : frameTime >= hi() - 0.02 - 1.5 * dtf()
+              ? 'Fin de la vidéo : touchez la balle si elle se voit encore, puis Terminé'
+              : `${n + 1} · Touchez la balle sur cette image (${text}). Invisible ? « +1 s ». Arrivée pointée ? Terminé`
+          : now >= 0
+            ? 'Glissez le point sur la balle de cette image · « +1 s » pour l’instant suivant'
+            : 'Touchez la balle sur l’image affichée : le tracé y passera à cet instant';
+        del.disabled = !(chosen() >= 0 && n > 2);
+      };
       const refresh = () => {
-        const n = points().length;
-        hint.textContent =
-          drawing >= 0
-            ? drawing < steps.length
-              ? `${drawing + 1} · ${steps[drawing]}`
-              : 'Ajoutez d’autres points si besoin, puis Terminé'
-            : 'Touchez la vidéo pour ajouter un point · glissez un point pour le déplacer';
-        del.disabled = !(picked > 0 && n > 2) || drawing >= 0;
-        const m = adjust.manual ?? seed;
-        const shift = m?.shift ?? 0;
-        $(bar, '[data-o="shift"]').textContent = `${shift < -1e-4 ? '−' : '+'}${fr(Math.abs(shift), 2)} s`;
-        $(bar, '[data-o="time"]').textContent = `${fr(m?.time ?? 0, 1)} s`;
-        const f = along(path ? path.t0 : 0);
-        $<HTMLElement>(bar, '.scrub__impact').style.left = `${f * 100}%`;
+        stamp = '';
+        clock();
+        ticks.innerHTML = points()
+          .map((q, k) => `<i class="scrub__tick${k === 0 ? ' is-first' : ''}" style="left:${along(q.t) * 100}%"></i>`)
+          .join('');
       };
-      // While a line is drawn afresh, the video moves on to where the next point is to be seen.
-      const stepOn = () => {
-        if (drawing < 1 || drawing >= steps.length) return;
-        const model = a.path;
-        const t = drawing === 1 ? model.t0 + 0.25 : drawing === 2 ? model.t0 + model.apexIndex * model.step : model.tEnd + 0.06;
-        const to = Math.min(hi() - 0.02, Math.max(lo(), t));
-        frameTime = to;
-        video.currentTime = to;
-      };
-      onDrawn = () => {
-        stepOn();
-        refresh();
-      };
+      onDrawn = refresh;
       refresh();
 
       const scrub = $(bar, '.scrub');
@@ -837,6 +927,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
         const f = along(held ? video.currentTime : frameTime || video.currentTime);
         fill.style.width = `${f * 100}%`;
         knob.style.left = `${f * 100}%`;
+        clock();
       };
       const seekTo = (e: PointerEvent) => {
         const r = scrub.getBoundingClientRect();
@@ -854,39 +945,41 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
       scrub.addEventListener('pointerup', letGo);
       scrub.addEventListener('pointercancel', letGo);
 
-      bar.querySelectorAll<HTMLButtonElement>('.stepper button').forEach((b) =>
+      bar.querySelectorAll<HTMLButtonElement>('[data-go]').forEach((b) =>
         b.addEventListener('click', () => {
-          const m = byHand();
-          const d = Number(b.dataset.d);
-          const next = b.dataset.k === 'time' ? { ...m, time: Math.min(15, Math.max(0.3, Math.round((m.time + d * 0.1) * 10) / 10)) } : { ...m, shift: Math.min(1, Math.max(-1, Math.round((m.shift + d / 60) * 60) / 60)) };
-          adjust = { ...adjust, manual: next };
-          rebuild();
-          refresh();
+          video.pause();
+          const d = dtf();
+          // From the middle of the frame shown, so that a step lands inside a frame and not on its edge.
+          const base = rvfc ? frameTime + 0.25 * d : frameTime;
+          const k = b.dataset.go as string;
+          go(base + (k === 'f' ? d : k === '-f' ? -d : Number(k)));
+          picked = -1;
+          draw();
+          clock();
         }),
       );
       del.addEventListener('click', () => {
+        const k = chosen();
         const m = adjust.manual ?? byHand();
-        if (picked <= 0 || m.pts.length <= 2) return;
-        adjust = { ...adjust, manual: { ...m, pts: m.pts.filter((_, k) => k !== picked) } };
+        if (k < 0 || m.pts.length <= 2) return;
+        adjust = { ...adjust, manual: { pts: m.pts.filter((_, i) => i !== k) } };
         picked = -1;
         rebuild();
         refresh();
       });
       $(bar, '[data-act="redo"]').addEventListener('click', () => {
-        const m = byHand();
-        adjust = { ...adjust, manual: { ...m, pts: [] } };
-        drawing = 0;
+        byHand();
+        adjust = { ...adjust, manual: { pts: [] } };
+        guiding = true;
         picked = -1;
         rebuild();
-        // The ball at rest, a moment before the strike.
-        const to = Math.max(lo(), a.path.t0 - 0.12);
-        frameTime = to;
-        video.currentTime = to;
+        // The frame during which the club reaches the ball: the last one that shows it at rest.
+        go(a.track.t0 + 0.05 * dtf());
         refresh();
       });
       $(bar, '[data-act="auto"]').addEventListener('click', () => {
         adjust = noAdjust();
-        drawing = -1;
+        guiding = false;
         picked = -1;
         rebuild();
         seed = path ? seedManual(path, a.width, a.height) : null;
@@ -901,7 +994,7 @@ export function sessionView(clip: Blob, actions: SessionActions, saved?: SavedEd
           rebuild();
         }
         editing = false;
-        drawing = -1;
+        guiding = false;
         picked = -1;
         seed = null;
         reserve = 0;

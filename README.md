@@ -31,13 +31,17 @@ L'icône Shank Tracer apparaît alors comme une application, en plein écran, ut
 
 ## Comment ça marche
 
-1. **Balle à l'adresse** : ce qui est petit et rond aux pieds du joueur avant la frappe et n'y est plus après. L'image est
-   lue de trois façons (blanc, jaune, clair/sombre) pour une balle blanche, colorée ou à contre-jour ; plusieurs endroits
-   sont retenus, et celui qui se vide d'une image à la suivante, à l'instant de la frappe, est la balle.
-2. **Impact** : l'instant où la balle quitte sa place, affiné par le son.
-3. **Suivi** : chaque image est comparée à ses voisines après compensation du mouvement de caméra ; les points qui bougent
+1. **Club** : entre l'adresse et la montée, la seule chose qui change est le club. Son manche apparaît comme un trait fin
+   et droit ; son bout bas est la tête, posée derrière la balle. Quand le club est trouvé avec certitude, rien de ce qui
+   est loin de sa tête ne peut être pris pour la balle : l'application demande alors de la désigner plutôt que de tracer
+   depuis autre chose. (Il faut pour cela environ deux secondes de vidéo avant la frappe.)
+2. **Balle à l'adresse** : ce qui est petit et rond devant la tête du club avant la frappe et n'y est plus après. L'image
+   est lue de trois façons (blanc, jaune, clair/sombre) pour une balle blanche, colorée ou à contre-jour ; plusieurs
+   endroits sont retenus, et celui qui se vide d'une image à la suivante, à l'instant de la frappe, est la balle.
+3. **Impact** : l'instant où la balle quitte sa place, affiné par le son.
+4. **Suivi** : chaque image est comparée à ses voisines après compensation du mouvement de caméra ; les points qui bougent
    comme une balle sont reliés entre eux.
-4. **Modèle de vol** : vitesse, angle, direction, effet et inclinaison de l'axe sont ajustés pour que la trajectoire physique
+5. **Modèle de vol** : vitesse, angle, direction, effet et inclinaison de l'axe sont ajustés pour que la trajectoire physique
    (traînée + portance de l'effet) passe par tous les points vus. La partie non vue du vol est la suite de cette trajectoire.
 
 Aucune distance n'est affichée. Le temps de vol est une estimation : comptez environ ±15 %, davantage quand la balle
@@ -56,17 +60,25 @@ Après le choix d'une vidéo, un écran la montre avec deux fanions sur une rég
 le swing et le vol, puis toucher **Analyser**. Seule cette partie est analysée, lue et exportée ; le fichier d'origine
 n'est pas réencodé. « Tout » revient à la vidéo entière. Quand une analyse échoue, « Raccourcir la vidéo » ramène à cet écran.
 
+Pendant qu'un fanion glisse, l'image montre l'endroit exact de la coupe. **Lecture** joue ensuite la partie gardée :
+depuis le début après avoir bougé le premier fanion, les deux dernières secondes après avoir bougé le second, et
+s'arrête au fanion de fin. L'image est décodée par l'application elle-même ; le son vient du lecteur de l'iPhone.
+
 ## Corriger le tracé
 
-Si le tracé ne suit pas le vol réel, ouvrir **Ajuster**. La vidéo reste entièrement visible au-dessus d'une barre fine
-et la ligne passe par des points :
+Si le tracé ne suit pas le vol réel, ouvrir **Ajuster**. La vidéo reste entièrement visible au-dessus d'une barre fine.
+Le principe : **montrer où est la balle, image par image**. Chaque point posé dit « la balle est ici à cet instant ».
 
-- **toucher la vidéo** ajoute un point à cet endroit de la ligne ; **faire glisser** un point le déplace ; **Retirer le
-  point** enlève celui qui vient d'être touché ;
-- **Tout redessiner** efface la ligne et guide en quatre touches : la balle avant la frappe, ses premiers mètres, le point
-  le plus haut, l'arrivée (ou le dernier endroit où la balle se voit). D'autres points peuvent suivre ;
-- la réglette avance dans la vidéo : un anneau montre où la ligne place la balle à cet instant, pour la comparer à la vraie ;
-- **Départ** décale l'instant de la frappe, **Durée** allonge ou raccourcit le vol ; **Tracé auto** revient au calcul.
+- **Tout repointer** efface la ligne et guide : la dernière image où la balle est encore posée, puis ses premiers mètres
+  (un quart de seconde après la frappe), puis **seconde après seconde**. Après chaque touche la vidéo avance toute seule.
+  Balle invisible à un instant : **+1 s** pour le passer. L'arrivée pointée (ou la vidéo finie) : **Terminé** ;
+- **−1 s / −1 image / +1 image / +1 s** déplacent la vidéo ; la réglette aussi. Toucher la vidéo pose le point de
+  l'image affichée, ou le déplace s'il existe déjà ; le faire glisser l'ajuste ; **Retirer le point** l'enlève ;
+- toucher un autre point affiche son image, pour le comparer à la vraie balle ; **Tracé auto** revient au calcul.
+
+Le tracé passe par chaque point à l'instant où il a été pointé ; le vol dure du premier point au dernier. Entre deux
+points la vitesse suit la perspective (très rapide en quittant le club, puis de plus en plus lente à mesure que la balle
+s'éloigne), sans à-coups. Si la vidéo s'arrête avant la chute, la ligne s'arrête au dernier point.
 
 L'export reprend le tracé corrigé. **Balle** permet de désigner la balle à la main si elle n'a pas été trouvée.
 

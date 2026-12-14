@@ -1246,7 +1246,8 @@ input[type='range']::-moz-range-thumb {
 
 /* ───────── Trim ───────── */
 
-.trim .stage video {
+.trim .stage video,
+.trim .stage canvas {
   object-fit: contain;
   object-position: 50% 22%;
 }
@@ -1574,32 +1575,49 @@ input[type='range']::-moz-range-thumb {
   margin-top: 6px;
 }
 
-.stepper {
-  display: grid;
-  grid-template-columns: auto 34px 1fr 34px;
+/* Moving through the video while pointing: a second or a single frame at a time. */
+.draw__time {
+  grid-template-columns: 1fr 1.25fr 1.5fr 1.25fr 1fr;
+  gap: 5px;
   align-items: center;
-  gap: 4px;
+}
+
+.draw__time button {
   height: 36px;
-}
-
-.stepper .label {
-  padding-right: 4px;
-}
-
-.stepper button {
-  height: 32px;
+  padding: 0 2px;
   border: 2px solid var(--white);
-  font-weight: 900;
-  font-size: 16px;
-  line-height: 1;
+  font-weight: 800;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
-.stepper output {
+.draw__time output {
   text-align: center;
-  font-weight: 800;
-  font-size: 12px;
+  font-weight: 900;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.draw__time output.is-set {
+  color: var(--lime);
+}
+
+/* One mark per pointed instant along the video. */
+.scrub__tick {
+  position: absolute;
+  top: calc(50% - 9px);
+  width: 3px;
+  height: 18px;
+  margin-left: -1.5px;
+  background: var(--white);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+.scrub__tick.is-first {
+  background: var(--red);
 }
 
 .draw__acts {

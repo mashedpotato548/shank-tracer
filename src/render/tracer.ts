@@ -82,11 +82,25 @@ export function drawHandles(ctx: CanvasRenderingContext2D, points: ({ x: number;
       ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
       ctx.fill();
     };
-    disc(15, '#0B0B0B');
-    disc(13, '#FFFFFF');
-    disc(9, '#0B0B0B');
-    disc(6, i === active ? color : '#FFFFFF');
-    disc(2.2, '#0B0B0B');
+    if (i !== active) {
+      // Points of other instants: small, so that the ball of the frame shown stays in sight.
+      disc(7, '#0B0B0B');
+      disc(5.5, '#FFFFFF');
+      disc(2.2, '#0B0B0B');
+      return;
+    }
+    // The point of the frame shown: a ring, the ball visible in its middle.
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = '#0B0B0B';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 13, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 13, 0, Math.PI * 2);
+    ctx.stroke();
+    disc(1.6, '#FFFFFF');
   });
   ctx.restore();
 }
